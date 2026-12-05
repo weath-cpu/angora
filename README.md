@@ -1,2 +1,2 @@
 # angora
-highly flexible chess engine
+## highly flexible chess engine.
