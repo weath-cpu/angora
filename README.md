@@ -9,6 +9,9 @@ game rules and color specific rules (e.g white can only get their pieces taken o
 things to do:
 | PRIORITY | TO-DO |
 |-----:|---------------|
-|highest|work on the project|
-|second|test said project|
-|least|convert it into a single thread wasm file|
+|highest| work on the project |
+|second| get elo estimate |
+|least| convert it into a single thread wasm file |
+
+## why use us above other engines
+uh you don't. maybe, idk what's your use case, but this is for a specific project.
