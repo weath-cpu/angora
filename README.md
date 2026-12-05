@@ -14,4 +14,4 @@ things to do:
 |least| convert it into a single thread wasm file |
 
 ## why use us above other engines
-uh you don't. maybe, idk what's your use case, but this is for a specific project.
+uh you don't. maybe, idk what's your use case, maybe use fairy stockfish. idk, until the project is finished.
