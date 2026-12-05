@@ -1,5 +1,5 @@
 # angora
-![The rabbit species, named Angora.](Fluffy_white_bunny_rabbit.jpg)
+![The rabbit species, named Angora.](bunny.jpg)
 ## a highly flexible chess engine.
 the engine is highly work in progress but
 it should be able to support
