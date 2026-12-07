@@ -3,6 +3,7 @@
 //! [`GameRules`].
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::board::{Move, Position};
@@ -162,6 +163,7 @@ struct Searcher<'a> {
     max_nodes: u64,
     deadline: Option<Instant>,
     stop: bool,
+    external_stop: Option<&'a AtomicBool>,
 }
 
 impl<'a> Searcher<'a> {
@@ -170,6 +172,7 @@ impl<'a> Searcher<'a> {
         rules: &'a dyn GameRules,
         limits: Limits,
         tt: &'a mut Tt,
+        external_stop: Option<&'a AtomicBool>,
     ) -> Searcher<'a> {
         Searcher {
             pos,
@@ -185,6 +188,7 @@ impl<'a> Searcher<'a> {
             max_nodes: limits.nodes,
             deadline: limits.movetime.map(|d| Instant::now() + d),
             stop: false,
+            external_stop,
         }
     }
 
@@ -216,6 +220,13 @@ impl<'a> Searcher<'a> {
 
     fn check_stop(&mut self) -> bool {
         if self.stop {
+            return true;
+        }
+        if self
+            .external_stop
+            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+        {
+            self.stop = true;
             return true;
         }
         self.nodes += 1;
@@ -814,13 +825,32 @@ fn tt_megabytes() -> usize {
 
 /// Search `pos` under `limits` and return the best move found.
 pub fn search(pos: &mut Position, rules: &dyn GameRules, limits: Limits) -> SearchResult {
+    search_impl(pos, rules, limits, None)
+}
+
+/// Search `pos` under `limits`, stopping promptly when `stop` is set by another thread.
+pub fn search_with_stop(
+    pos: &mut Position,
+    rules: &dyn GameRules,
+    limits: Limits,
+    stop: &AtomicBool,
+) -> SearchResult {
+    search_impl(pos, rules, limits, Some(stop))
+}
+
+fn search_impl(
+    pos: &mut Position,
+    rules: &dyn GameRules,
+    limits: Limits,
+    external_stop: Option<&AtomicBool>,
+) -> SearchResult {
     let megabytes = tt_megabytes();
     let mut tt = TT_CACHE
         .with(|cache| cache.borrow_mut().take())
         .filter(|tt| tt.megabytes() == megabytes)
         .unwrap_or_else(|| Tt::new(megabytes));
     tt.clear();
-    let result = run_search(pos, rules, limits, &mut tt);
+    let result = run_search(pos, rules, limits, &mut tt, external_stop);
     TT_CACHE.with(|cache| *cache.borrow_mut() = Some(tt));
     result
 }
@@ -830,9 +860,10 @@ fn run_search(
     rules: &dyn GameRules,
     limits: Limits,
     tt: &mut Tt,
+    external_stop: Option<&AtomicBool>,
 ) -> SearchResult {
     let started = Instant::now();
-    let mut engine = Searcher::new(pos, rules, limits, tt);
+    let mut engine = Searcher::new(pos, rules, limits, tt, external_stop);
 
     let mut root_moves = Vec::new();
     movegen::generate_legal_into(engine.pos, engine.rules, &mut root_moves);
@@ -910,7 +941,7 @@ mod tests {
         rules: &'a dyn GameRules,
         tt: &'a mut Tt,
     ) -> Searcher<'a> {
-        Searcher::new(pos, rules, Limits::depth(1), tt)
+        Searcher::new(pos, rules, Limits::depth(1), tt, None)
     }
 
     #[test]

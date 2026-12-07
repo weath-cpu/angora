@@ -1,5 +1,8 @@
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use angora::movegen;
 use angora::rules;
@@ -54,6 +57,44 @@ fn castling_is_king_from_to() {
     assert_eq!(uci::move_text(&pos, v, mv), "e1g1");
 }
 
+fn spawn_server() -> (Child, ChildStdin) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angora"))
+        .arg("uci")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    (child, stdin)
+}
+
+fn wait_for_output(mut child: Child, timeout: Duration) -> String {
+    let stdout = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut text = String::new();
+        BufReader::new(stdout)
+            .read_to_string(&mut text)
+            .expect("read UCI stdout");
+        text
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for UCI server") {
+            let text = reader.join().unwrap_or_default();
+            assert!(status.success(), "UCI server failed: {text}");
+            return text;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            panic!("UCI server did not finish within {timeout:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn the_server_answers_uci() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_angora"))
@@ -71,6 +112,113 @@ fn the_server_answers_uci() {
     assert!(text.contains("uciok"), "{text}");
     assert!(text.contains("readyok"), "{text}");
     assert!(text.contains("bestmove "), "{text}");
+}
+
+#[test]
+fn the_server_uses_the_clock_and_answers_stop() {
+    let (child, mut stdin) = spawn_server();
+    writeln!(stdin, "uci\nposition startpos\ngo wtime 1000 btime 1000").unwrap();
+    stdin.flush().unwrap();
+    thread::sleep(Duration::from_millis(20));
+    writeln!(stdin, "isready\nstop\nquit").unwrap();
+    drop(stdin);
+    let text = wait_for_output(child, Duration::from_secs(3));
+    assert!(text.contains("readyok"), "{text}");
+    assert!(text.contains("bestmove "), "{text}");
+}
+
+#[test]
+fn infinite_search_stops_on_stop() {
+    let (mut child, mut stdin) = spawn_server();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    writeln!(stdin, "uci\nposition startpos\ngo infinite\nisready").unwrap();
+    stdin.flush().unwrap();
+
+    // Wait for the server to prove it is still reading commands while the search runs.
+    let mut saw_ready = false;
+    let ready_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < ready_deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) if line == "readyok" => {
+                saw_ready = true;
+                break;
+            }
+            Ok(line) => assert!(
+                !line.starts_with("bestmove "),
+                "the infinite search ended before stop: {line}"
+            ),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the UCI server closed its output before readyok")
+            }
+        }
+    }
+    assert!(
+        saw_ready,
+        "the server did not answer isready during the search"
+    );
+
+    // An infinite search must still be alive after a real interval, with no bestmove.
+    thread::sleep(Duration::from_millis(150));
+    while let Ok(line) = rx.try_recv() {
+        assert!(
+            !line.starts_with("bestmove "),
+            "the infinite search ended before stop: {line}"
+        );
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the UCI server exited before stop"
+    );
+
+    writeln!(stdin, "stop").unwrap();
+    stdin.flush().unwrap();
+    let stop_deadline = Instant::now() + Duration::from_secs(2);
+    let mut bestmove = None;
+    while Instant::now() < stop_deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) if line.starts_with("bestmove ") => {
+                bestmove = Some(line);
+                break;
+            }
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the UCI server closed before answering stop")
+            }
+        }
+    }
+    assert!(
+        bestmove.is_some(),
+        "stop did not interrupt the running infinite search"
+    );
+
+    writeln!(stdin, "quit").unwrap();
+    drop(stdin);
+    let exit_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "the UCI server failed after stop");
+            break;
+        }
+        if Instant::now() >= exit_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the UCI server did not exit after quit");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
 }
 
 #[test]

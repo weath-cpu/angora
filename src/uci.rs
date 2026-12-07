@@ -9,10 +9,13 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::board::{Move, Position};
 use crate::movegen;
+use crate::piece::Side;
 use crate::rules::GameRules;
 use crate::search::{self, Limits};
 use crate::variant::Variant;
@@ -78,44 +81,86 @@ pub fn parse_move(v: &Variant, pos: &Position, legal: &[Move], text: &str) -> Op
     })
 }
 
+fn emit(line: impl std::fmt::Display) {
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+}
+
 /// Serve UCI on stdin/stdout until `quit` (or end of input).
+///
+/// A search runs on a scoped worker so the command loop keeps reading while it
+/// searches. That is what makes `stop` useful, and it also lets `isready` answer
+/// during a search. `go` starts one search at a time; a new `go` or `quit` stops
+/// and joins the previous worker before returning or starting another.
 pub fn serve(rules: &dyn GameRules) -> Result<(), String> {
     let mut pos = rules.start_position();
-    let v = rules.variant();
     let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("cannot read stdin: {e}"))?;
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(command) = tokens.first().copied() else {
-            continue;
-        };
-        match command {
-            "uci" => {
-                println!("id name angora {}", crate::VERSION);
-                println!("id author the angora authors");
-                println!("uciok");
-            }
-            "isready" => println!("readyok"),
-            "ucinewgame" => pos = rules.start_position(),
-            "position" => {
-                if let Err(message) = apply_position(rules, &mut pos, &tokens[1..]) {
-                    println!("info string position error: {message}");
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut running: Option<(std::thread::ScopedJoinHandle<'_, ()>, Arc<AtomicBool>)> = None;
+        for line in stdin.lock().lines() {
+            let line = line.map_err(|e| format!("cannot read stdin: {e}"))?;
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let Some(command) = tokens.first().copied() else {
+                continue;
+            };
+            match command {
+                "uci" => {
+                    emit(format_args!("id name angora {}", crate::VERSION));
+                    emit("id author the angora authors");
+                    emit("uciok");
                 }
-            }
-            "go" => {
-                let limits = parse_go(&tokens[1..]);
-                let best = search::search(&mut pos, rules, limits).best;
-                match best {
-                    Some(mv) => println!("bestmove {}", move_text(&pos, v, mv)),
-                    None => println!("bestmove 0000"),
+                "isready" => emit("readyok"),
+                "ucinewgame" => pos = rules.start_position(),
+                "position" => {
+                    if let Err(message) = apply_position(rules, &mut pos, &tokens[1..]) {
+                        emit(format_args!("info string position error: {message}"));
+                    }
                 }
+                "go" => {
+                    if let Some((handle, stop)) = running.take() {
+                        stop.store(true, Ordering::Relaxed);
+                        let _ = handle.join();
+                    }
+                    let limits = parse_go(&tokens[1..], pos.turn);
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let thread_stop = Arc::clone(&stop);
+                    let mut search_pos = pos.clone();
+                    let handle = scope.spawn(move || {
+                        let result =
+                            search::search_with_stop(&mut search_pos, rules, limits, &thread_stop);
+                        match result.best {
+                            Some(mv) => emit(format_args!(
+                                "bestmove {}",
+                                move_text(&search_pos, rules.variant(), mv)
+                            )),
+                            None => emit("bestmove 0000"),
+                        }
+                    });
+                    running = Some((handle, stop));
+                }
+                "stop" => {
+                    if let Some((handle, stop)) = running.take() {
+                        stop.store(true, Ordering::Relaxed);
+                        let _ = handle.join();
+                    }
+                }
+                "quit" => {
+                    if let Some((handle, stop)) = running.take() {
+                        stop.store(true, Ordering::Relaxed);
+                        let _ = handle.join();
+                    }
+                    break;
+                }
+                "setoption" | "ponderhit" | "debug" => {}
+                other => eprintln!("unknown UCI command {other:?}"),
             }
-            "quit" => break,
-            "setoption" | "stop" | "ponderhit" | "debug" => {}
-            other => eprintln!("unknown UCI command {other:?}"),
         }
-    }
-    Ok(())
+        if let Some((handle, stop)) = running.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+        Ok(())
+    })
 }
 
 /// Set `pos` from a `position` command's arguments (`startpos`/`fen ... moves ...`).
@@ -154,16 +199,27 @@ fn apply_position(
 }
 
 /// The search limit from a `go` command; unknown tokens are ignored.
-fn parse_go(tokens: &[&str]) -> Limits {
-    let mut depth = 6;
-    let mut nodes = None;
-    let mut movetime = None;
+///
+/// Explicit `movetime` wins over a clock. Otherwise the side to move's remaining
+/// time is split over the moves to the next control (or a conservative default of
+/// 30 moves) and a little over half of its increment is added. `infinite` has no
+/// deadline and relies on the external stop flag.
+fn parse_go(tokens: &[&str], turn: Side) -> Limits {
+    let mut depth: Option<u32> = None;
+    let mut nodes: Option<u64> = None;
+    let mut movetime: Option<u64> = None;
+    let mut wtime: Option<u64> = None;
+    let mut btime: Option<u64> = None;
+    let mut winc = 0u64;
+    let mut binc = 0u64;
+    let mut movestogo: Option<u64> = None;
+    let mut infinite = false;
     let mut i = 0;
     while i < tokens.len() {
         match tokens[i] {
             "depth" => {
                 if let Some(Ok(n)) = tokens.get(i + 1).map(|t| t.parse()) {
-                    depth = n;
+                    depth = Some(n);
                 }
                 i += 2;
             }
@@ -179,18 +235,74 @@ fn parse_go(tokens: &[&str]) -> Limits {
                 }
                 i += 2;
             }
+            "wtime" => {
+                if let Some(Ok(ms)) = tokens.get(i + 1).map(|t| t.parse()) {
+                    wtime = Some(ms);
+                }
+                i += 2;
+            }
+            "btime" => {
+                if let Some(Ok(ms)) = tokens.get(i + 1).map(|t| t.parse()) {
+                    btime = Some(ms);
+                }
+                i += 2;
+            }
+            "winc" => {
+                if let Some(Ok(ms)) = tokens.get(i + 1).map(|t| t.parse()) {
+                    winc = ms;
+                }
+                i += 2;
+            }
+            "binc" => {
+                if let Some(Ok(ms)) = tokens.get(i + 1).map(|t| t.parse()) {
+                    binc = ms;
+                }
+                i += 2;
+            }
+            "movestogo" => {
+                if let Some(Ok(n)) = tokens.get(i + 1).map(|t| t.parse()) {
+                    movestogo = Some(n);
+                }
+                i += 2;
+            }
+            "infinite" => {
+                infinite = true;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
-    match (nodes, movetime) {
-        (Some(nodes), None) => Limits::nodes(nodes),
-        (None, Some(ms)) => Limits::movetime(Duration::from_millis(ms)),
-        (Some(nodes), Some(ms)) => Limits {
-            depth: 64,
-            nodes,
-            movetime: Some(Duration::from_millis(ms)),
-        },
-        (None, None) => Limits::depth(depth),
+
+    if infinite {
+        return Limits::default();
+    }
+
+    let clock = match turn {
+        Side::White => wtime,
+        Side::Black => btime,
+    };
+    let increment = match turn {
+        Side::White => winc,
+        Side::Black => binc,
+    };
+    let clock_movetime = clock.map(|remaining| {
+        let moves = movestogo.unwrap_or(30).max(1);
+        let budget = (remaining / moves).saturating_add(increment.saturating_mul(3) / 4);
+        Duration::from_millis(budget.max(1).min(remaining.max(1)))
+    });
+    let movetime = movetime.map(Duration::from_millis).or(clock_movetime);
+
+    let depth = depth.unwrap_or_else(|| {
+        if movetime.is_some() || nodes.is_some() {
+            64
+        } else {
+            6
+        }
+    });
+    Limits {
+        depth,
+        nodes: nodes.unwrap_or(u64::MAX),
+        movetime,
     }
 }
 
@@ -325,5 +437,75 @@ impl Drop for ForeignEngine {
 impl std::fmt::Debug for ForeignEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ForeignEngine").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_limits_follow_the_side_to_move() {
+        let limits = parse_go(
+            &[
+                "wtime",
+                "60000",
+                "btime",
+                "120000",
+                "winc",
+                "1000",
+                "binc",
+                "2000",
+                "movestogo",
+                "20",
+            ],
+            Side::White,
+        );
+        assert_eq!(limits.depth, 64);
+        assert_eq!(limits.movetime, Some(Duration::from_millis(3750)));
+
+        let limits = parse_go(
+            &[
+                "wtime",
+                "60000",
+                "btime",
+                "120000",
+                "winc",
+                "1000",
+                "binc",
+                "2000",
+                "movestogo",
+                "20",
+            ],
+            Side::Black,
+        );
+        assert_eq!(limits.movetime, Some(Duration::from_millis(7500)));
+    }
+
+    #[test]
+    fn explicit_limits_and_infinite_are_preserved() {
+        let depth = parse_go(&["depth", "4"], Side::White);
+        assert_eq!(depth.depth, 4);
+        assert_eq!(depth.movetime, None);
+
+        let nodes = parse_go(&["nodes", "123"], Side::White);
+        assert_eq!(nodes.nodes, 123);
+        assert_eq!(nodes.depth, 64);
+
+        let movetime = parse_go(&["movetime", "50"], Side::White);
+        assert_eq!(movetime.movetime, Some(Duration::from_millis(50)));
+        assert_eq!(movetime.depth, 64);
+
+        let infinite = parse_go(&["infinite", "wtime", "1000"], Side::White);
+        assert_eq!(infinite.depth, 64);
+        assert_eq!(infinite.nodes, u64::MAX);
+        assert_eq!(infinite.movetime, None);
+    }
+
+    #[test]
+    fn a_bare_go_keeps_the_old_depth_default() {
+        let limits = parse_go(&[], Side::White);
+        assert_eq!(limits.depth, 6);
+        assert_eq!(limits.movetime, None);
     }
 }
