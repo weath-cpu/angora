@@ -7,17 +7,28 @@ they are not reopened.
 
 ## Open work, greatest to least
 
-1. **Retest null/LMR thresholds** — the aggressive tuning was reverted because it did not
-   beat the defaults on held-out games; the remaining question needs longer controls and an
-   external opponent, not another local tuning pass.
-2. **Widen match samples** — the default match is eight games. Keep the small default for a
+1. **Widen match samples** — the default match is eight games. Keep the small default for a
    quick signal, but use the long opening set and more games before making strength claims.
 
-No new item from the review outranks these two. The SEE correctness gap below was the
-highest-ranked open item and is now closed.
+No new item from the review outranks this one. The null/LMR retest is settled below with a
+repeatable benchmark and measured guards; all threshold constants stayed at their current
+values.
 
 ## Completed in this review
 
+- **Null/LMR threshold retest** — added a repeatable fixed-depth suite to `angora bench`
+  (start position depth 6, pawn-ending depth 8, Kiwipete depth 5, position 4 depth 5,
+  knight-fork depth 6) reporting nodes, time, score and best move. The aggressive alternatives
+  were measured and rejected: the combined null/LMR settings cut the start tree 34,443 →
+  8,164 nodes but grew Kiwipete 51,392 → 71,705, and the existing fixed-time match evidence
+  is −48 Elo, so the current null formula (minimum depth 3, reduction `2 + depth/6`) and LMR
+  settings (minimum depth 3, three full-width moves, step 3) stay.
+  Two correctness guards changed behavior instead: a late quiet move that gives check is not
+  reduced, and the null-move material guard no longer counts a king as non-pawn material
+  (king-and-pawns endings were incorrectly passing). Tests cover both guards. Final suite:
+  start 34,681 nodes/score 10/`e2e4`, pawn ending 4,603/10/`e1d1`, Kiwipete 51,392/−6/`e2a6`,
+  position 4 20,961/−489/`c4c5`, knight-fork 2,241/342/`e6c7`. The fixed self-play baseline
+  was re-baselined after the guards changed it.
 - **SEE pin modelling** — SEE now rejects a candidate recapture unless the scratch-board
   position after it leaves the mover's royals safe. That test uses the same attack traversal
   as move generation, so slider pins in any direction, hopper pins, and screens uncovered by

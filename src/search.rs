@@ -111,17 +111,18 @@ const SEE_PRUNE_DEPTH: i32 = 7;
 const SEE_PRUNE_SCALE: i32 = 80;
 
 /// Null-move pruning: minimum depth, plus the base reduction and the extra reduction per
-/// six plies of remaining depth. The pass runs only in zero-window nodes, so no PV score
-/// is ever a bound, and a fail-high is accepted only when the side has a legal move.
-/// The aggressive (2, 4) tuning was measured and reverted: it cut nodes but did not gain
-/// strength (see the roadmap).
+/// six plies of remaining depth. The pass runs only in zero-window nodes outside check, so
+/// no PV score is ever a bound, with non-pawn/non-royal material, and a fail-high is accepted
+/// only when the side has a legal move. The aggressive (2, 4) tuning was measured and
+/// reverted: it cut nodes but did not gain strength (see the roadmap).
 const NULL_MOVE_MIN_DEPTH: i32 = 3;
 const NULL_MOVE_REDUCTION: i32 = 2;
 const NULL_MOVE_DIV: i32 = 6;
 
 /// Late move reductions: the minimum depth, how many moves keep full width, and the number
-/// of extra plies each further three plies of depth adds to the reduction. The aggressive
-/// (2, 1, 3) tuning was measured and reverted for the same reason as the null move.
+/// of extra plies each further three plies of depth adds to the reduction. Checking moves
+/// keep full width too; the aggressive (2, 1, 3) tuning was measured and reverted for the
+/// same reason as the null move.
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_FULL_MOVES: usize = 3;
 const LMR_STEP: i32 = 3;
@@ -454,23 +455,55 @@ impl<'a> Searcher<'a> {
         *in_check.get_or_insert_with(|| movegen::in_check(self.pos, self.pos.turn, self.v))
     }
 
-    /// Does the side to move have a piece other than a pawn? Null-move pruning is unsound
-    /// in pawn endings, where having to move can be a disadvantage (zugzwang).
+    /// Can this node pass the turn? The pass is only attempted at a zero-window node outside
+    /// check, outside the mate window and with non-pawn material; the caller re-checks a
+    /// fail-high against a real move. The material guard excludes royals as well as pawns;
+    /// otherwise king-and-pawn endings would still take the pass the pawn-ending guard is
+    /// meant to forbid.
+    fn can_null_move(
+        &mut self,
+        depth: i32,
+        alpha: i32,
+        beta: i32,
+        in_check: &mut Option<bool>,
+    ) -> bool {
+        depth >= NULL_MOVE_MIN_DEPTH
+            && alpha + 1 == beta
+            && beta.abs() < MATE_BOUND
+            && self.rules.allows_null_move()
+            && self.has_non_pawn_material()
+            && !self.is_in_check(in_check)
+    }
+
+    /// Does the side to move have a non-pawn, non-royal piece? Null-move pruning is unsound
+    /// in pawn endings, where having to move can be a disadvantage (zugzwang). A lone king
+    /// must not count as material here: otherwise a king-and-pawns ending would enable the
+    /// null move that the pawn-ending guard is meant to forbid.
     fn has_non_pawn_material(&self) -> bool {
         let side = self.pos.turn;
-        let pawn = self.v.pawn_kinds[side.idx()];
-        self.pos
-            .piece_squares(side)
-            .iter()
-            .any(|&sq| Some(self.pos.square(sq).kind) != pawn)
+        let s = side.idx();
+        let pawn = self.v.pawn_kinds[s];
+        self.pos.piece_squares(side).iter().any(|&sq| {
+            let kind = self.pos.square(sq).kind;
+            Some(kind) != pawn && !self.v.pieces[s][kind as usize].royal
+        })
+    }
+
+    /// Is this a move late enough, quiet enough and deep enough to consider reducing? The
+    /// caller asks this before making the move, so it can decide whether the child check
+    /// test is needed at all.
+    const fn can_reduce(&self, depth: i32, i: usize, quiet: bool) -> bool {
+        quiet && depth >= LMR_MIN_DEPTH && i >= LMR_FULL_MOVES
     }
 
     /// Late move reduction: how many plies shallower a later quiet move is searched first.
     ///
-    /// Zero for the first moves of a node (they deserve a full search), for tactics and for
-    /// a side in check, whose replies are too forcing to reduce.
-    fn reduction(&self, depth: i32, i: usize, quiet: bool) -> i32 {
-        if !quiet || depth < LMR_MIN_DEPTH || i < LMR_FULL_MOVES {
+    /// Zero for the first moves of a node (they deserve a full search), for tactics, for a
+    /// side in check, whose replies are too forcing to reduce, and for a move that gives
+    /// check. A checking move is forcing even when it is quiet, so reducing it would hide
+    /// its full continuation.
+    fn reduction(&self, depth: i32, i: usize, quiet: bool, gives_check: bool) -> i32 {
+        if gives_check || !self.can_reduce(depth, i, quiet) {
             return 0;
         }
         lmr_depth(depth)
@@ -520,16 +553,10 @@ impl<'a> Searcher<'a> {
         // (`alpha + 1 == beta`): a pass can justify a bound, never an exact score, and the
         // parent trusts a PV node's score as exact. Skipped in check (the side must move),
         // at shallow depth, in the mate window (a mate score must never be cut) and with
-        // only pawns left (zugzwang); a variant that is zugzwang-prone disables it through
-        // `GameRules::allows_null_move`. The fail-high is re-checked against a real move
+        // only pawns and royals left (zugzwang); a variant that is zugzwang-prone disables it
+        // through `GameRules::allows_null_move`. The fail-high is re-checked against a real move
         // below, so a stalemate node can never cut.
-        if depth >= NULL_MOVE_MIN_DEPTH
-            && alpha + 1 == beta
-            && beta.abs() < MATE_BOUND
-            && self.rules.allows_null_move()
-            && self.has_non_pawn_material()
-            && !self.is_in_check(&mut in_check)
-        {
+        if self.can_null_move(depth, alpha, beta, &mut in_check) {
             self.pos.make_null();
             let score = -self.negamax(null_search_depth(depth), -beta, -beta + 1, ply + 1);
             self.pos.unmake_null();
@@ -572,11 +599,17 @@ impl<'a> Searcher<'a> {
             if i > 0 && self.losing_capture_is_hopeless(key, depth, &mut in_check) {
                 continue;
             }
-            // Late move reductions: only a later quiet move outside check is reduced.
+            // Late move reductions: only a later quiet move outside check is reduced, and a
+            // quiet move that gives check keeps full width. The child check test is paid for
+            // only when a reduction is otherwise possible.
             let quiet = key.category == CATEGORY_QUIET || key.category == CATEGORY_KILLER;
             let quiet = quiet && !self.is_in_check(&mut in_check);
-            let reduced = self.reduction(depth, i, quiet);
+            let can_reduce = self.can_reduce(depth, i, quiet);
             self.pos.make(mv, self.v);
+            let gives_check = can_reduce
+                && self.rules.checks_apply()
+                && movegen::in_check(self.pos, self.pos.turn, self.v);
+            let reduced = self.reduction(depth, i, quiet, gives_check);
             let new_depth = depth - 1;
             let score = if i == 0 {
                 -self.negamax(new_depth, -beta, -alpha, ply + 1)
@@ -997,6 +1030,80 @@ mod tests {
     }
 
     #[test]
+    fn checking_moves_are_not_reduced() {
+        let rules = rules::find("orthodox").expect("orthodox");
+        let mut pos = rules.start_position();
+        let mut tt = Tt::new(1);
+        let s = searcher(&mut pos, rules.as_ref(), &mut tt);
+        assert!(s.can_reduce(6, 4, true), "a late quiet move at depth 6");
+        assert!(s.reduction(6, 4, true, false) > 0);
+        assert_eq!(
+            s.reduction(6, 0, true, false),
+            0,
+            "the first moves keep full width"
+        );
+        assert_eq!(
+            s.reduction(6, 4, false, false),
+            0,
+            "tactics keep full width"
+        );
+        assert_eq!(
+            s.reduction(6, 4, true, true),
+            0,
+            "a quiet move that gives check must keep full width"
+        );
+    }
+
+    #[test]
+    fn null_move_is_disabled_in_check() {
+        let rules = rules::find("orthodox").expect("orthodox");
+        let mut pos = rules
+            .position("4r3/8/8/8/8/8/8/4KR2 w - - 0 1")
+            .expect("valid FEN");
+        let mut tt = Tt::new(1);
+        let mut s = searcher(&mut pos, rules.as_ref(), &mut tt);
+        let mut in_check = None;
+        assert!(movegen::in_check(s.pos, s.pos.turn, s.v));
+        assert!(
+            !s.can_null_move(4, 0, 1, &mut in_check),
+            "a side in check must move"
+        );
+
+        let mut pos = rules
+            .position("4k3/8/8/8/8/8/8/4KR2 w - - 0 1")
+            .expect("valid FEN");
+        let mut tt = Tt::new(1);
+        let mut s = searcher(&mut pos, rules.as_ref(), &mut tt);
+        let mut in_check = None;
+        assert!(!movegen::in_check(s.pos, s.pos.turn, s.v));
+        assert!(
+            s.can_null_move(4, 0, 1, &mut in_check),
+            "a quiet non-pawn position may pass"
+        );
+    }
+
+    #[test]
+    fn null_move_requires_non_pawn_material() {
+        let rules = rules::find("orthodox").expect("orthodox");
+        let mut pawns = rules
+            .position("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1")
+            .expect("valid FEN");
+        let mut tt = Tt::new(1);
+        let s = searcher(&mut pawns, rules.as_ref(), &mut tt);
+        assert!(
+            !s.has_non_pawn_material(),
+            "a pawn ending must not permit the null move"
+        );
+
+        let mut pieces = rules
+            .position("4k3/8/8/8/8/8/8/4KR2 w - - 0 1")
+            .expect("valid FEN");
+        let mut tt = Tt::new(1);
+        let s = searcher(&mut pieces, rules.as_ref(), &mut tt);
+        assert!(s.has_non_pawn_material(), "a rook is non-pawn material");
+    }
+
+    #[test]
     fn null_and_lmr_depths() {
         // Null move: base three plies plus one per six remaining plies.
         assert_eq!(null_search_depth(3), 0);
@@ -1008,7 +1115,10 @@ mod tests {
         assert_eq!(lmr_depth(LMR_MIN_DEPTH + 6), 3);
         // The pre-tuning knobs: null and LMR from depth 3, three full-width moves, 25 cp.
         assert_eq!(NULL_MOVE_MIN_DEPTH, 3);
+        assert_eq!(NULL_MOVE_DIV, 6);
+        assert_eq!(LMR_MIN_DEPTH, 3);
         assert_eq!(LMR_FULL_MOVES, 3);
+        assert_eq!(LMR_STEP, 3);
         assert_eq!(ASPIRATION_DELTA, 25);
     }
 

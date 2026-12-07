@@ -66,7 +66,7 @@ pub trait GameRules: Sync {
     /// May the search pass its turn (a null move)? False for a variant where having to move
     /// can be a disadvantage (zugzwang), where a pass would mislead the search. The search
     /// still refuses a pass in check, in the mate window, at shallow depth and with only
-    /// pawns left; this hook is the variant-level guard.
+    /// pawns and royals left; this hook is the variant-level guard.
     fn allows_null_move(&self) -> bool {
         true
     }

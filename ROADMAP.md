@@ -50,7 +50,7 @@ would have to be rebuilt, not tuned, for any of these; Angora should handle all 
 | 3 | Perft suite for orthodox chess + make/unmake invariants | **done** |
 | 4 | Built-in variants: Orthodox, Capablanca, Petit (5×5), Cannons, Maharaja, Predator | **done** |
 | 5 | Evaluation & ordering: mobility, king safety, pawn structure, SEE (pin-aware), hand-set weights | **done** |
-| 5 | Search strength: null move, LMR, aspiration windows; tuned thresholds reverted | **done** |
+| 5 | Search strength: null move, LMR, aspiration windows; thresholds retested, guards fixed | **done** |
 | 6 | Strength harness: self-play + reference + timed matches, tactical suite, loss replay, elo estimate | **landed** |
 | 6 | Drops (shogi / crazyhouse) as first-class moves | **landed** |
 | 6 | JSON / TOML variant loader so new variants need no Rust | **landed** |
@@ -360,7 +360,23 @@ Also landed:
   first depth's full window cannot fail, so the loop always ends. The 25 cp width was kept
   after an interleaved sweep against 12 and 50 cp (below), not assumed.
 
-- **Null-move, LMR and aspiration thresholds (tuned, then reverted)**: three interleaved A/B
+- **Null-move, LMR and aspiration thresholds (retested locally, constants kept)**: the
+  fixed-depth suite added to `angora bench` measured the current settings against the
+  aggressive alternatives. Combined aggressive null/LMR: start depth 6 34,443 → 8,164 nodes,
+  Kiwipete depth 5 51,392 → 71,705, position 4 depth 5 20,849 → 20,844, knight-fork depth 6
+  2,609 → 1,512, fixed 1.5 s depth 9/score 7/`d2d4` → depth 13/score 10/`d2d4`. Null-only:
+  start 26,242, Kiwipete 71,375, position 4 21,884, knight-fork 1,588. LMR-only: start 11,699,
+  Kiwipete 49,747, position 4 20,171, knight-fork 2,004. The start tree shrinks, but the
+  Kiwipete tree grows badly with the null settings, and the earlier fixed-time match was
+  −48 Elo (40–3–53 over 96 games), so the current null formula (minimum depth 3, reduction
+  `2 + depth/6`) and LMR settings (minimum depth 3, three full-width moves, step 3) stay. Two correctness guards were fixed: checking quiet moves are
+  no longer reduced, and `has_non_pawn_material` no longer counts a king, so king-and-pawns
+  endings cannot take the null move. The final suite is start 34,681/score 10/`e2e4`, pawn
+  ending 4,603/10/`e1d1`, Kiwipete 51,392/−6/`e2a6`, position 4 20,961/−489/`c4c5`, and
+  knight-fork 2,241/342/`e6c7`. The fixed self-play baseline in `tests/matches.rs` was
+  deliberately re-baselined. Historical measurements from the older tuning sweeps follow.
+
+- **Null-move, LMR and aspiration thresholds (original tuning, reverted)**: three interleaved A/B
   sweeps in one binary (env switches, then removed) picked `NULL_MOVE_MIN_DEPTH = 2`,
   `NULL_MOVE_DIV = 4` (`2 + depth/4`), `LMR_MIN_DEPTH = 2`, a one-move full-width prefix and
   kept the 25 cp window; the 80 cp SEE margin was not swept. The final A/B over 6 interleaved
@@ -530,8 +546,9 @@ Later:
 
 ## Known gaps (deliberately not there yet)
 
-- Re-test the null/LMR thresholds with longer time controls and an external opponent:
-  the fixed-time loss and the equal-depth loss did not justify them.
+- Long-time-control and external-opponent validation of the null/LMR thresholds is still
+  open. The local retest is complete: the aggressive settings remain rejected on nodes and
+  the earlier fixed-time match, and all threshold constants stay at their current values.
 - Standard FEN has no promoted bit. Angora writes an eighth field (`... - d4,e5`) only for
   drop variants that actually contain promoted pieces; non-drop FENs remain byte-identical.
   A foreign tool that does not know the field will ignore or reject the extra field, so it
@@ -545,19 +562,21 @@ Later:
   training candidate scored 0.69 and at fixed time 0.81, but held-out validation scored
   0.44–0.50 and 0.38, so it never beat the defaults. Pawn structure
   covers doubled, isolated
-  and passed pawns only (no blocked, backward or colour-complex terms). SEE still has two
-  modelled limitations: only a slider on one of the eight straight lines can pin, and a
-  hop's screen can make a capture safe or not; both only make the exchange score optimistic.
-  The search's ordering and SEE use a reusable scratch and per-side lists (item 5), so the
-  hot path neither allocates a scratch per node nor scans the board for an attacker.
-- Null move, late move reductions and aspiration windows are on, but no built-in variant
-  declares itself zugzwang-prone yet (`allows_null_move` is default-on); their thresholds
-  (null and LMR from depth 3, three full-width moves, `3 + depth/6` plies, a 25 cp window)
-  are the pre-tuning values (including LMR step 3), restored after the aggressive tuning was
-  measured: at fixed depth it was 3–5–0 against depth 1 and 2–1–5 against depth 3 (restored:
-  8–0–0 and 3–2–3), and at a fixed time it was worse (40–3–53 over 96 games on a
-  12-opening set, score 0.43, elo about −48, roughly −115 to +20 at 95%). So the extra depth
-  gave no measurable strength,
+  and passed pawns only (no blocked, backward or colour-complex terms). SEE's pin handling
+  uses the shared attack traversal on its scratch board, so slider, hopper and discovered
+  pins are covered; the search's ordering and SEE use a reusable scratch and per-side lists
+  (item 5), so the hot path neither allocates a scratch per node nor scans the board for an
+  attacker.
+- Null move, late move reductions and aspiration windows are on; Predator disables the pass
+  through `allows_null_move`, and other built-ins keep it default-on. Their thresholds (null
+  and LMR from depth 3, three full-width moves, `3 + depth/6` plies, a 25 cp window) are the
+  pre-tuning values (including LMR step 3), retained after the local fixed-depth retest and
+  the earlier aggressive tuning was measured: at fixed depth it was 3–5–0 against depth 1 and
+  2–1–5 against depth 3 (restored: 8–0–0 and 3–2–3), and at a fixed time it was worse
+  (40–3–53 over 96 games on a 12-opening set, score 0.43, elo about −48, roughly −115 to +20
+  at 95%). The pass is also disabled in check, in the mate window, at shallow depth, and with
+  only pawns/royals left; LMR keeps checking moves and tactics at full width. So the extra
+  depth gave no measurable strength,
   and the 80 cp SEE margin is still conventional. The pass is
   limited to zero-window nodes and a fail-high now needs a legal move, so a stalemate
   cannot cut; the tactical suite is small (five known positions, one budget) and does
@@ -833,7 +852,7 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    `tests/uci.rs::the_server_reports_a_bad_position_and_keeps_serving`. Fixed-depth search is
    unchanged (Kiwipete 53,060 nodes, position 4 42,289, start 34,515, with the same scores and
    best moves), and the full suite passes 107/107 in debug and release with a warning-free
-   release build. All six review follow-ups are complete; the broader M5 strength section
+   release build. Those six review follow-ups are complete; the broader M5 strength section
    remains in progress.
 7. **Pin-aware SEE — done, kept.** The old `see::is_pinned` walked only eight straight lines
    with one reciprocal-slider direction check, so hopper/discovered pins and a slider outside
@@ -846,3 +865,14 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    detector scored +120 instead of +20. Search results: the depth-6 start tree changes
    deliberately from 34,515 to 34,443 nodes with the same score (10) and move (`e2e4`);
    no perft expectation changed. Kept.
+8. **Null/LMR retest and guards — done, constants kept.** The new fixed-depth suite in
+   `angora bench` makes the comparison repeatable: start depth 6, pawn ending depth 8,
+   Kiwipete depth 5, position 4 depth 5 and knight-fork depth 6. The aggressive alternatives
+   were measured (see the threshold section above); the start node count falls sharply but
+   Kiwipete grows 51,392 → 71,705 with the aggressive null settings, and the prior fixed-time
+   match remained −48 Elo, so `NULL_MOVE_MIN_DEPTH = 3`, `NULL_MOVE_DIV = 6`,
+   `LMR_MIN_DEPTH = 3`, `LMR_FULL_MOVES = 3` and `LMR_STEP = 3` stand. The review did find two
+   guard bugs: checking quiet moves were reduced, and the null material guard counted kings,
+   so king-and-pawn endings passed. Both are fixed and tested; the depth-6 tree is now 34,681
+   nodes with the same score (10) and move (`e2e4`), and the fixed self-play baseline has
+   been re-baselined. Kept.

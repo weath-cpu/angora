@@ -352,6 +352,44 @@ fn cmd_bench() -> Result<(), String> {
         elapsed.as_secs_f64()
     );
 
+    // A small fixed-depth suite: changing a search threshold should move these deterministic
+    // node counts and scores, while the times make a throughput loss visible. Kiwipete and
+    // position 4 are the standard perft positions; knight-fork is the tactical suite's
+    // non-mate case. Run this in release mode and compare every column, not only the start.
+    let search_cases: [(&str, &str, u32); 4] = [
+        ("pawn-ending", "4k3/8/8/3p4/3P4/8/8/4K3 w - - 0 1", 8),
+        (
+            "kiwipete",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            5,
+        ),
+        (
+            "position4",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            5,
+        ),
+        ("knight-fork", "q3k3/8/4N3/8/8/8/8/4K3 w - - 0 1", 6),
+    ];
+    println!("fixed-depth search suite:");
+    for (name, fen, depth) in search_cases {
+        let mut pos = orthodox.position(fen)?;
+        let started = Instant::now();
+        let result = search::search(&mut pos, orthodox.as_ref(), Limits::depth(depth));
+        let elapsed = started.elapsed();
+        println!(
+            "  {name:<10} depth {} score {:>5} best {:<5} nodes {:>7} {:.3}s ({:.0} knps)",
+            result.depth,
+            result.score,
+            result
+                .best
+                .map(|mv| move_string(&pos, orthodox.as_ref(), mv))
+                .unwrap_or_else(|| "none".into()),
+            result.nodes,
+            elapsed.as_secs_f64(),
+            result.nodes as f64 / elapsed.as_secs_f64().max(1e-9) / 1000.0
+        );
+    }
+
     let mut pos = orthodox.start_position();
     let started = Instant::now();
     let result = search::search(

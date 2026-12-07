@@ -12,7 +12,7 @@ things to do:
 |-----:|---------------|
 |highest| work on the project |
 |second| elo against an external engine (UCI; measured vs Stockfish) |
-|next| retest null/LMR thresholds |
+|next| widen match samples |
 
 ## why use us above other engines
 uh you don't. maybe, idk what's your use case, maybe use fairy stockfish. idk, until the project is finished.
