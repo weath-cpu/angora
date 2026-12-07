@@ -55,6 +55,36 @@ fn a_hand_round_trips_through_fen_and_hash() {
 }
 
 #[test]
+fn canonical_fens_round_trip_but_trailing_fields_are_rejected() {
+    let orthodox = rules::find("orthodox").expect("orthodox");
+    let start = orthodox.start_position();
+    let canonical = start.fen(orthodox.variant());
+    let parsed = orthodox.position(&canonical).expect("canonical start FEN");
+    assert_eq!(parsed.fen(orthodox.variant()), canonical);
+
+    // The parser has always accepted the optional empty pocket/promoted fields; keep
+    // those legal, but reject anything after the supported grammar.
+    assert!(orthodox.position(&format!("{canonical} - - ")).is_ok());
+    assert!(orthodox
+        .position(&format!("{canonical} - - trailing"))
+        .is_err());
+
+    let crazyhouse = rules::find("crazyhouse").expect("crazyhouse");
+    let v = crazyhouse.variant();
+    let promoted = "4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1 - d4";
+    let promoted_pos = crazyhouse.position(promoted).expect("8-field promoted FEN");
+    assert_eq!(promoted_pos.fen(v), promoted);
+    assert!(crazyhouse
+        .position(&format!("{promoted} trailing"))
+        .is_err());
+
+    let hand = "4k3/8/8/8/8/8/8/4K3 w - - 0 1 Q";
+    let hand_pos = crazyhouse.position(hand).expect("7-field hand FEN");
+    assert_eq!(hand_pos.fen(v), hand);
+    assert!(crazyhouse.position(&format!("{hand} - trailing")).is_err());
+}
+
+#[test]
 fn a_capture_goes_to_the_capturers_hand_and_unmake_takes_it_back() {
     let rules = rules::find("crazyhouse").expect("crazyhouse");
     let v = rules.variant();

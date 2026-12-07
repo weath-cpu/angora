@@ -753,6 +753,11 @@ impl Position {
                 }
             }
         }
+        // The seven/eight fields above are the complete grammar; do not silently ignore
+        // a malformed FEN that happens to have a valid prefix.
+        if let Some(extra) = fields.next() {
+            return Err(format!("unsupported trailing FEN field {extra:?}"));
+        }
         pos.hash = pos.computed_hash();
         pos.hashes.push(pos.hash);
         Ok(pos)
