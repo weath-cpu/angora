@@ -7,7 +7,7 @@ index cc073449..043529f8 100644
 @@ -595,0 +597 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
 +    parse_attribute("queenNoCaptureTypes", v->queenNoCaptureTypes, v->pieceToChar);
 diff --git a/src/position.cpp b/src/position.cpp
-index 57ca98a6..51101d91 100644
+index 57ca98a6..1772c7cc 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
 @@ -639 +639 @@ void Position::set_state(StateInfo* si) const {
@@ -39,9 +39,7 @@ index 57ca98a6..51101d91 100644
 -  assert(givesCheck == bool(st->checkersBB));
 +  st->checkersBB = !var->kingImmune && givesCheck ? attackers_to(square<KING>(them), us) & pieces(us) : Bitboard(0);
 +  assert(var->kingImmune || givesCheck == bool(st->checkersBB));
-@@ -2949 +2959,0 @@ bool Position::see_ge(Move m, Value threshold) const {
--  // nCheck
-@@ -3812 +3822,2 @@ bool Position::pos_is_ok() const {
+@@ -3812 +3823,2 @@ bool Position::pos_is_ok() const {
 -  if (   pieceCount[make_piece(~sideToMove, KING)]
 +  if (   !var->kingImmune
 +      && pieceCount[make_piece(~sideToMove, KING)]
