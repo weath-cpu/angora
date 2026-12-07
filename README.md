@@ -1,6 +1,5 @@
 # angora
 ![The rabbit species, named Angora.](bunny.jpg)
-[![CI](https://github.com/weath-cpu/angora/actions/workflows/ci.yml/badge.svg)](https://github.com/weath-cpu/angora/actions/workflows/ci.yml)
 ## a highly flexible chess engine.
 the engine is highly work in progress but
 it should be able to support
@@ -176,3 +175,4 @@ pieces can be written in a little betza-style notation (`N`, `BN`, `fR`, `cH`), 
 size up to 16x16, and anything a piece list cannot express is a `GameRules` hook.
 see [ROADMAP.md](ROADMAP.md) for what works and what is next.
 
+[![CI](https://github.com/weath-cpu/angora/actions/workflows/ci.yml/badge.svg)](https://github.com/weath-cpu/angora/actions/workflows/ci.yml)
