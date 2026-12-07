@@ -1,4 +1,5 @@
 # angora
+[![CI](https://github.com/weath-cpu/angora/actions/workflows/ci.yml/badge.svg)](https://github.com/weath-cpu/angora/actions/workflows/ci.yml)
 ![The rabbit species, named Angora.](bunny.jpg)
 ## a highly flexible chess engine.
 the engine is highly work in progress but
@@ -10,8 +11,63 @@ things to do:
 | PRIORITY | TO-DO |
 |-----:|---------------|
 |highest| work on the project |
-|second| get elo estimate |
+|second| elo against an external engine (UCI; measured vs Stockfish) |
 |least| convert it into a single thread wasm file |
 
 ## why use us above other engines
 uh you don't. maybe, idk what's your use case, maybe use fairy stockfish. idk, until the project is finished.
+
+## so far
+
+a rust engine whose board, armies, piece movement and special moves are all data.
+
+```sh
+cargo test                             # perft, make/unmake and rule-hook checks
+cargo run --release -- variants        # list built-in variants
+cargo run --release -- bench           # perft suite + search benchmark
+cargo run --release -- play orthodox   # play it (e2e4, e7e8q to promote, quit to stop)
+cargo run --release -- play crazyhouse # drops: capture a piece, then type Q@e4 to drop it
+cargo run --release -- play predator   # Predator rules: immune king, protected/forced queen
+cargo run --release -- play remorse    # Remorse: captures make a piece unable to capture again until a bishop absolves it
+cargo run --release -- match --variant predator --opponent baseline --games 64 --nodes 8000 --openings long  # Predator evaluator A/B
+# The shipped Predator evaluator is terminal wins plus the ordinary evaluator; every optional
+# leaf term was cut by the strict decision rule in ROADMAP.md. The long set holds 128 distinct
+# openings: --games 64 is 64 distinct games, --games 128 is 128, --games 256 uses all 128. The
+# match line prints the openings and distinct games it actually plays.
+cargo run --release -- match           # reference / self-play match; --movetime MS for a timed run
+cargo run --release -- match --engine stockfish --openings long  # play a foreign UCI engine
+cargo run --release -- match --games 32 --nodes 40000 --engine stockfish --engine-nodes 90000 --engine-elo 1320 --openings long  # fixed-node 1320 ladder
+# --nodes fixes Angora's work per move and is the foreign default; --engine-nodes overrides that default.
+cargo run --release -- match --save games.txt --opponent reference  # save a match record
+cargo run --release -- tactics --depth 6        # known tactical/checkmate suite
+cargo run --release -- tactics --replay games.txt --reference stockfish  # lost games, point of loss
+# add --ref-movetime MS to set the replay reference's clock (default 100 ms).
+# saved records name the variant they were played under; records without one replay as orthodox.
+cargo run --release -- uci             # speak UCI on stdin/stdout
+```
+
+In crazyhouse a promoted piece carries an optional eighth FEN field listing its square
+(`... - d4`); if captured it returns to the hand as a pawn. Non-drop variants never emit
+it, and reject a non-empty one.
+
+predator's evaluator is terminal-win scoring plus the ordinary evaluator: every optional leaf
+term was cut by the strict 95% rule, which keeps a term only if it clears at every node budget
+(margin above twice the standard error, paired opening sign test leaning its way), measured at
+2,000 and 8,000 nodes and never averaged. queen-safety scored +24 at 2,000 over 256 distinct
+games, inside the ±43 band, so it was cut even though 8,000 nodes clears at +69 (signs 40–15).
+the cost is recorded: the shipped evaluator gives up that +69 and sits at +55 / +112 against
+baseline instead of +112 / +177. forced capture (−16 over 128 games at 8,000) and named
+material (14–0–18 at 2,000) were cut the same way.
+[docs/predator-plan.md](docs/predator-plan.md) has the rule, the tables and the per-opening
+signs; [ROADMAP.md](ROADMAP.md) records the same result beside the other milestones.
+
+remorse is the second custom variant: a capture makes the capturing piece unable to capture
+again until a bishop absolves it, and a bishop that captures must absolve itself first.
+its rules are stated once, in full, in [docs/predator-plan.md](docs/predator-plan.md). the
+mechanism is generic — a per-piece state byte, `Variant::capture_state` and a
+`Move::state_change` move kind — so only `src/remorse.rs` knows what "guilty" means.
+
+pieces can be written in a little betza-style notation (`N`, `BN`, `fR`, `cH`), boards can be any
+size up to 16x16, and anything a piece list cannot express is a `GameRules` hook.
+see [ROADMAP.md](ROADMAP.md) for what works and what is next.
+

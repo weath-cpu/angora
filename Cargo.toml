@@ -1,0 +1,24 @@
+[package]
+name = "angora"
+version = "0.1.0"
+edition = "2021"
+description = "Angora: an ultra-flexible chess engine for fairy pieces, odd boards and custom rules"
+license = "MIT"
+repository = "https://github.com/weath-cpu/angora"
+readme = "README.md"
+keywords = ["chess", "engine", "uci", "fairy-chess"]
+categories = ["games"]
+
+[lib]
+name = "angora"
+path = "src/lib.rs"
+
+[[bin]]
+name = "angora"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

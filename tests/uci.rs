@@ -1,0 +1,191 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use angora::movegen;
+use angora::rules;
+use angora::search::Limits;
+use angora::uci;
+
+#[test]
+fn move_text_round_trips_through_parse() {
+    let rules = rules::find("orthodox").unwrap();
+    let mut pos = rules.position(rules::ORTHODOX_FEN).unwrap();
+    let v = rules.variant();
+    for text in ["e2e4", "e7e5", "g1f3", "b8c6"] {
+        let mut legal = Vec::new();
+        movegen::generate_legal_into(&mut pos, rules.as_ref(), &mut legal);
+        let mv = uci::parse_move(v, &pos, &legal, text).expect(text);
+        assert_eq!(uci::move_text(&pos, v, mv), text);
+        pos.make(mv, v);
+    }
+    let mut legal = Vec::new();
+    movegen::generate_legal_into(&mut pos, rules.as_ref(), &mut legal);
+    assert!(
+        uci::parse_move(v, &pos, &legal, "é2e4").is_none(),
+        "a malformed non-ASCII move is rejected, not a panic"
+    );
+}
+
+#[test]
+fn promotion_carries_its_letter() {
+    let rules = rules::find("orthodox").unwrap();
+    let pos = rules.position("8/P7/8/8/8/8/k7/7K w - - 0 1").unwrap();
+    let v = rules.variant();
+    let mut legal = Vec::new();
+    movegen::generate_legal_into(&mut pos.clone(), rules.as_ref(), &mut legal);
+    let mv = uci::parse_move(v, &pos, &legal, "a7a8q").expect("a7a8q");
+    assert_eq!(uci::move_text(&pos, v, mv), "a7a8q");
+    assert!(
+        uci::parse_move(v, &pos, &legal, "a7a8k").is_none(),
+        "a king promotion is never legal"
+    );
+}
+
+#[test]
+fn castling_is_king_from_to() {
+    let rules = rules::find("orthodox").unwrap();
+    let pos = rules
+        .position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+        .unwrap();
+    let v = rules.variant();
+    let mut legal = Vec::new();
+    movegen::generate_legal_into(&mut pos.clone(), rules.as_ref(), &mut legal);
+    let mv = uci::parse_move(v, &pos, &legal, "e1g1").expect("e1g1");
+    assert_eq!(uci::move_text(&pos, v, mv), "e1g1");
+}
+
+#[test]
+fn the_server_answers_uci() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angora"))
+        .arg("uci")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "uci\nisready\nposition startpos\ngo depth 2\nquit").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("uciok"), "{text}");
+    assert!(text.contains("readyok"), "{text}");
+    assert!(text.contains("bestmove "), "{text}");
+}
+
+#[test]
+fn the_server_accepts_a_node_limit() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angora"))
+        .arg("uci")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "uci\nisready\nposition startpos\ngo nodes 1\nquit").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("bestmove "), "{text}");
+}
+
+#[test]
+fn the_server_reports_a_bad_position_and_keeps_serving() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angora"))
+        .arg("uci")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        "uci\nisready\nposition\nposition fen not-a-fen\ngo depth 1\nquit"
+    )
+    .unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "the server exited after a bad position: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.matches("info string position error:").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("bestmove "), "{text}");
+}
+
+#[test]
+fn options_are_sent_before_the_handshake() {
+    let script = std::env::temp_dir().join(format!("angora-uci-{}.sh", std::process::id()));
+    let out = std::env::temp_dir().join(format!("angora-uci-{}.log", std::process::id()));
+    std::fs::write(
+        &script,
+        "seen=0\nwhile read line; do\n  case \"$line\" in\n    uci) echo uciok ;;\n    setoption*) seen=1; echo \"$line\" >> \"$1\" ;;\n    isready) if [ \"$seen\" = 1 ]; then echo readyok; else exit 1; fi ;;\n    go*) echo bestmove e2e4 ;;\n    quit) exit 0 ;;\n  esac\ndone\n",
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&out);
+    let command = format!("sh {} {}", script.display(), out.display());
+    let options = vec![("UCI_Elo".to_string(), "1320".to_string())];
+    let mut engine = uci::ForeignEngine::spawn_with_options(&command, &options).unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        written.contains("setoption name UCI_Elo value 1320"),
+        "{written}"
+    );
+    let mv = engine
+        .best_move(
+            rules::ORTHODOX_FEN,
+            &[],
+            Limits::movetime(std::time::Duration::from_millis(20)),
+        )
+        .unwrap();
+    assert_eq!(mv.as_deref(), Some("e2e4"));
+    drop(engine);
+    let _ = std::fs::remove_file(script);
+    let _ = std::fs::remove_file(out);
+}
+
+#[test]
+fn a_foreign_engine_is_driven() {
+    // A minimal UCI engine: always answers e2e4 on the start position.
+    let command = "while read line; do case \"$line\" in uci) echo uciok;; isready) echo readyok;; go*) echo bestmove e2e4;; quit) exit 0;; esac; done";
+    let mut engine = uci::ForeignEngine::spawn(command).unwrap();
+    let mv = engine
+        .best_move(
+            rules::ORTHODOX_FEN,
+            &[],
+            Limits::movetime(std::time::Duration::from_millis(50)),
+        )
+        .unwrap();
+    assert_eq!(mv.as_deref(), Some("e2e4"));
+}
+
+#[test]
+fn a_foreign_engine_gets_a_node_limit() {
+    let script = std::env::temp_dir().join(format!("angora-nodes-{}.sh", std::process::id()));
+    let out = std::env::temp_dir().join(format!("angora-nodes-{}.log", std::process::id()));
+    std::fs::write(
+        &script,
+        "while read line; do\n  case \"$line\" in\n    uci) echo uciok ;;\n    isready) echo readyok ;;\n    go*) echo \"$line\" >> \"$1\"; echo bestmove e2e4 ;;\n    quit) exit 0 ;;\n  esac\ndone\n",
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&out);
+    let command = format!("sh {} {}", script.display(), out.display());
+    let mut engine = uci::ForeignEngine::spawn(&command).unwrap();
+    let mv = engine
+        .best_move(rules::ORTHODOX_FEN, &[], Limits::nodes(1_234))
+        .unwrap();
+    assert_eq!(mv.as_deref(), Some("e2e4"));
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("go nodes 1234"), "{written}");
+    drop(engine);
+    let _ = std::fs::remove_file(script);
+    let _ = std::fs::remove_file(out);
+}

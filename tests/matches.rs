@@ -1,0 +1,216 @@
+use std::process::Command;
+
+use angora::matches::{self, Player};
+use angora::rules::{self, Outcome};
+use angora::search::Limits;
+use angora::Side;
+
+#[test]
+fn random_games_are_reproducible() {
+    let rules = rules::find("orthodox").unwrap();
+    let first = matches::play_game(
+        rules.as_ref(),
+        rules::ORTHODOX_FEN,
+        Player::Random(7),
+        Player::Random(11),
+        60,
+    )
+    .unwrap();
+    let again = matches::play_game(
+        rules.as_ref(),
+        rules::ORTHODOX_FEN,
+        Player::Random(7),
+        Player::Random(11),
+        60,
+    )
+    .unwrap();
+    assert_eq!(first.1, again.1, "the same seeds must replay the same game");
+    assert_eq!(first.0, again.0, "the same seeds must end the same way");
+}
+
+#[test]
+fn self_play_replays_identically() {
+    let rules = rules::find("orthodox").unwrap();
+    let a = matches::play_game(
+        rules.as_ref(),
+        rules::ORTHODOX_FEN,
+        Player::Engine(Limits::depth(3)),
+        Player::Engine(Limits::depth(3)),
+        8,
+    )
+    .unwrap();
+    let b = matches::play_game(
+        rules.as_ref(),
+        rules::ORTHODOX_FEN,
+        Player::Engine(Limits::depth(3)),
+        Player::Engine(Limits::depth(3)),
+        8,
+    )
+    .unwrap();
+    assert_eq!(a.0, b.0, "self-play must be deterministic");
+    assert_eq!(a.1, b.1);
+}
+
+#[test]
+fn engine_finds_a_mate_in_one() {
+    let rules = rules::find("orthodox").unwrap();
+    let (outcome, _) = matches::play_game(
+        rules.as_ref(),
+        "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+        Player::Engine(Limits::depth(3)),
+        Player::Reference(1),
+        10,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            Some(Outcome::Win {
+                winner: Side::White,
+                ..
+            })
+        ),
+        "the engine must mate, got {outcome:?}"
+    );
+}
+
+#[test]
+fn games_flag_plays_exactly_the_requested_count() {
+    // A longer match repeats the opening set, so `--games 17` must write 17
+    // games, not silently stop at the complete set (`fens.len() * 2`).
+    let path = std::env::temp_dir().join(format!("angora-games-{}.txt", std::process::id()));
+    let path_text = path.to_str().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_angora"))
+        .args([
+            "match",
+            "--games",
+            "17",
+            "--depth",
+            "1",
+            "--ref-depth",
+            "1",
+            "--save",
+            path_text,
+        ])
+        .output()
+        .expect("the angora binary runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let record = std::fs::read_to_string(&path).unwrap();
+    let games = record.lines().filter(|line| !line.starts_with('#')).count();
+    assert_eq!(games, 17, "{record}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn long_openings_are_distinct_and_legal() {
+    let rules = rules::find("orthodox").unwrap();
+    assert_eq!(matches::LONG_OPENINGS.len(), 128);
+    let distinct = matches::distinct_openings(&matches::LONG_OPENINGS);
+    assert_eq!(distinct.len(), 128, "no repeats, mirrors or transpositions");
+    for fen in &distinct {
+        rules.position(fen).unwrap_or_else(|e| panic!("{fen}: {e}"));
+    }
+    assert_eq!(distinct.len() * 2, 256, "a full pass is 256 distinct games");
+}
+
+#[test]
+fn reported_distinct_games_follow_the_budget() {
+    // Only the openings a match reaches are counted as used, and a repeated set reports
+    // the number of distinct games actually played.
+    assert_eq!(matches::distinct_game_budget(128, 64), (32, 64));
+    assert_eq!(matches::distinct_game_budget(128, 128), (64, 128));
+    assert_eq!(matches::distinct_game_budget(128, 256), (128, 256));
+    assert_eq!(matches::distinct_game_budget(64, 64), (32, 64));
+    assert_eq!(matches::distinct_game_budget(128, 4), (2, 4));
+    assert_eq!(matches::distinct_game_budget(4, 32), (4, 8));
+}
+
+#[test]
+fn duplicate_opening_positions_collapse() {
+    let a = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let b = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 5 9";
+    assert_eq!(matches::distinct_openings(&[a, b]), vec![a]);
+}
+
+#[test]
+fn elo_estimate_matches_the_score() {
+    assert_eq!(matches::elo(0.5), 0.0);
+    assert!(
+        matches::elo(0.5).is_sign_positive(),
+        "an even score prints +0, not -0"
+    );
+    assert!((matches::elo(0.75) - 190.85).abs() < 0.1);
+    assert_eq!(matches::elo(1.0), 800.0);
+    assert_eq!(matches::elo(0.0), -800.0);
+}
+
+/// The pre-parallel serial output for four self-play games at 2,000 nodes.
+const SELF: &str = concat!(
+    "match: engine 2000 nodes/move vs itself over 4 games from 2 distinct openings (4 distinct games)\n",
+    "game  1: opening 1 engine as white: win in 155 plies (Win { winner: White, reason: Checkmate })\n",
+    "game  2: opening 1 engine as black: loss in 155 plies (Win { winner: White, reason: Checkmate })\n",
+    "game  3: opening 2 engine as white: draw in 236 plies (Draw(FiftyMove))\n",
+    "game  4: opening 2 engine as black: draw in 236 plies (Draw(FiftyMove))\n",
+    "score 0.50/4: 1 wins 2 draws 1 losses, elo +0\n",
+);
+
+/// The pre-parallel serial output against the fixed-seed random mover.
+const RANDOM: &str = concat!(
+    "match: engine 2000 nodes/move vs a random mover over 4 games from 2 distinct openings (4 distinct games)\n",
+    "game  1: opening 1 engine as white: win in 7 plies (Win { winner: White, reason: Checkmate })\n",
+    "game  2: opening 1 engine as black: win in 22 plies (Win { winner: Black, reason: Checkmate })\n",
+    "game  3: opening 2 engine as white: win in 9 plies (Win { winner: White, reason: Checkmate })\n",
+    "game  4: opening 2 engine as black: win in 12 plies (Win { winner: Black, reason: Checkmate })\n",
+    "score 1.00/4: 4 wins 0 draws 0 losses, elo +800\n",
+);
+
+fn match_output(opponent: &str, threads: usize) -> Vec<u8> {
+    let threads = threads.to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_angora"))
+        .args([
+            "match",
+            "--opponent",
+            opponent,
+            "--games",
+            "4",
+            "--nodes",
+            "2000",
+            "--openings",
+            "default",
+            "--threads",
+            &threads,
+        ])
+        .env_remove("ANGORA_TT_MB")
+        .output()
+        .expect("run angora match");
+    assert!(
+        output.status.success(),
+        "match failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn fixed_matches_are_identical_across_thread_counts() {
+    for (opponent, expected) in [("self", SELF), ("random", RANDOM)] {
+        let serial = match_output(opponent, 1);
+        assert_eq!(
+            String::from_utf8_lossy(&serial).as_ref(),
+            expected,
+            "{opponent} output at one thread differs from the pre-parallel baseline"
+        );
+        for threads in [2usize, 4] {
+            let parallel = match_output(opponent, threads);
+            assert_eq!(
+                String::from_utf8_lossy(&parallel).as_ref(),
+                expected,
+                "{opponent} output differs at {threads} threads"
+            );
+        }
+    }
+}
