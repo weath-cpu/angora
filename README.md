@@ -1,6 +1,6 @@
 # angora
-[![CI](https://github.com/weath-cpu/angora/actions/workflows/ci.yml/badge.svg)](https://github.com/weath-cpu/angora/actions/workflows/ci.yml)
 ![The rabbit species, named Angora.](bunny.jpg)
+[![CI](https://github.com/weath-cpu/angora/actions/workflows/ci.yml/badge.svg)](https://github.com/weath-cpu/angora/actions/workflows/ci.yml)
 ## a highly flexible chess engine.
 the engine is highly work in progress but
 it should be able to support
