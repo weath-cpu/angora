@@ -17,7 +17,7 @@ use crate::board::{Move, Position};
 use crate::movegen;
 use crate::piece::Side;
 use crate::rules::GameRules;
-use crate::search::{self, Limits};
+use crate::search::{self, Limits, SearchResult};
 use crate::variant::Variant;
 
 /// The UCI text for `mv` in `pos`, e.g. `e2e4` or `a7a8q`.
@@ -86,6 +86,31 @@ fn emit(line: impl std::fmt::Display) {
     let _ = std::io::stdout().flush();
 }
 
+/// Format one standard UCI `info` line for a completed search iteration.
+fn info_text(pos: &Position, v: &Variant, result: &SearchResult) -> String {
+    let (kind, score) = if result.score > search::MATE_BOUND {
+        ("mate", (search::MATE - result.score + 1) / 2)
+    } else if result.score < -search::MATE_BOUND {
+        ("mate", -((search::MATE + result.score + 1) / 2))
+    } else {
+        ("cp", result.score)
+    };
+    let mut line = format!(
+        "info depth {} score {kind} {score} nodes {}",
+        result.depth, result.nodes
+    );
+    if !result.pv.is_empty() {
+        line.push_str(" pv");
+        let mut pv_pos = pos.clone();
+        for &mv in &result.pv {
+            line.push(' ');
+            line.push_str(&move_text(&pv_pos, v, mv));
+            pv_pos.make(mv, v);
+        }
+    }
+    line
+}
+
 /// Serve UCI on stdin/stdout until `quit` (or end of input).
 ///
 /// A search runs on a scoped worker so the command loop keeps reading while it
@@ -125,9 +150,19 @@ pub fn serve(rules: &dyn GameRules) -> Result<(), String> {
                     let stop = Arc::new(AtomicBool::new(false));
                     let thread_stop = Arc::clone(&stop);
                     let mut search_pos = pos.clone();
+                    let info_pos = search_pos.clone();
+                    let variant = rules.variant();
                     let handle = scope.spawn(move || {
-                        let result =
-                            search::search_with_stop(&mut search_pos, rules, limits, &thread_stop);
+                        let mut info = |result: &SearchResult| {
+                            emit(info_text(&info_pos, variant, result));
+                        };
+                        let result = search::search_with_stop_and_info(
+                            &mut search_pos,
+                            rules,
+                            limits,
+                            &thread_stop,
+                            &mut info,
+                        );
                         match result.best {
                             Some(mv) => emit(format_args!(
                                 "bestmove {}",

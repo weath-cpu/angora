@@ -19,6 +19,8 @@ pub mod tactics;
 pub mod tt;
 pub mod uci;
 pub mod variant;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 pub use board::{Geometry, Move, Piece, Position, Sq, NO_SQ};
 pub use piece::{Atom, AtomKind, Cap, PieceSpec, Side};

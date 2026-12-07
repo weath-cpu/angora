@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -69,6 +69,34 @@ fn spawn_server() -> (Child, ChildStdin) {
     (child, stdin)
 }
 
+fn spawn_output_reader(stdout: ChildStdout) -> (mpsc::Receiver<String>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    (rx, reader)
+}
+
+fn wait_for_child(mut child: Child, timeout: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for UCI server") {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("UCI server did not finish within {timeout:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn wait_for_output(mut child: Child, timeout: Duration) -> String {
     let stdout = child.stdout.take().unwrap();
     let reader = thread::spawn(move || {
@@ -78,40 +106,50 @@ fn wait_for_output(mut child: Child, timeout: Duration) -> String {
             .expect("read UCI stdout");
         text
     });
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait().expect("wait for UCI server") {
-            let text = reader.join().unwrap_or_default();
-            assert!(status.success(), "UCI server failed: {text}");
-            return text;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            panic!("UCI server did not finish within {timeout:?}");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    let status = wait_for_child(child, timeout);
+    let text = reader.join().unwrap_or_default();
+    assert!(status.success(), "UCI server failed: {text}");
+    text
 }
 
 #[test]
 fn the_server_answers_uci() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_angora"))
-        .arg("uci")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "uci\nisready\nposition startpos\ngo depth 2\nquit").unwrap();
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
+    let (mut child, mut stdin) = spawn_server();
+    let stdout = child.stdout.take().unwrap();
+    let (rx, reader) = spawn_output_reader(stdout);
+    writeln!(stdin, "uci\nisready\nposition startpos\ngo depth 2").unwrap();
+    stdin.flush().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut text = String::new();
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => {
+                let done = line.starts_with("bestmove ");
+                text.push_str(&line);
+                text.push('\n');
+                if done {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
     assert!(text.contains("uciok"), "{text}");
     assert!(text.contains("readyok"), "{text}");
+    assert!(text.contains("info depth 1 "), "{text}");
+    assert!(text.contains("info depth 2 "), "{text}");
+    assert!(text.contains("score cp "), "{text}");
+    assert!(text.contains(" nodes "), "{text}");
+    assert!(text.contains(" pv "), "{text}");
     assert!(text.contains("bestmove "), "{text}");
+
+    writeln!(stdin, "quit").unwrap();
+    drop(stdin);
+    let status = wait_for_child(child, Duration::from_secs(2));
+    assert!(status.success(), "UCI server failed: {text}");
+    reader.join().unwrap();
 }
 
 #[test]

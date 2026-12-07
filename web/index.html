@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Angora WASM</title>
+    <style>
+      body { font: 16px/1.4 system-ui, sans-serif; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; }
+      label { display: block; margin-top: 1rem; }
+      textarea, select, input { box-sizing: border-box; font: inherit; padding: .45rem; width: 100%; }
+      textarea { min-height: 7rem; }
+      button { font: inherit; margin-top: 1rem; padding: .55rem 1rem; }
+      pre { background: #f4f4f4; overflow: auto; padding: 1rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Angora WASM</h1>
+    <label for="fen">FEN</label>
+    <textarea id="fen">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</textarea>
+
+    <label for="variant">Variant</label>
+    <select id="variant">
+      <option>orthodox</option>
+      <option>crazyhouse</option>
+      <option>predator</option>
+      <option>remorse</option>
+    </select>
+
+    <label for="depth">Depth</label>
+    <input id="depth" type="number" min="1" max="64" value="4" />
+
+    <button id="search" type="button" disabled>Search</button>
+    <button id="release" type="button" disabled>Release engine</button>
+    <pre id="output">Loading WASM…</pre>
+
+    <script type="module">
+      import { loadAngora } from "./angora.js";
+
+      const output = document.querySelector("#output");
+      const searchButton = document.querySelector("#search");
+      const releaseButton = document.querySelector("#release");
+      let engine;
+
+      loadAngora()
+        .then((loaded) => {
+          engine = loaded;
+          searchButton.disabled = false;
+          releaseButton.disabled = false;
+          output.textContent = "Ready.";
+        })
+        .catch((error) => {
+          output.textContent = `Load failed: ${error.message}`;
+        });
+
+      searchButton.addEventListener("click", () => {
+        if (!engine) return;
+        try {
+          const result = engine.search(
+            document.querySelector("#fen").value,
+            document.querySelector("#variant").value,
+            Number(document.querySelector("#depth").value),
+          );
+          output.textContent = JSON.stringify(result, null, 2);
+        } catch (error) {
+          output.textContent = `Search failed: ${error.message}`;
+        }
+      });
+
+      releaseButton.addEventListener("click", () => {
+        if (!engine) return;
+        engine.dispose();
+        engine = null;
+        searchButton.disabled = true;
+        releaseButton.disabled = true;
+        output.textContent = "Engine released.";
+      });
+
+      window.addEventListener("pagehide", () => {
+        engine?.dispose();
+        engine = null;
+      });
+    </script>
+  </body>
+</html>

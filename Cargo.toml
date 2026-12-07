@@ -12,6 +12,7 @@ categories = ["games"]
 [lib]
 name = "angora"
 path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "angora"

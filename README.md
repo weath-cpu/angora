@@ -46,6 +46,30 @@ cargo run --release -- tactics --replay games.txt --reference stockfish  # lost 
 cargo run --release -- uci             # speak UCI on stdin/stdout
 ```
 
+## WebAssembly
+
+Build the single-threaded module and its browser wrapper:
+
+```sh
+rustup target add wasm32-unknown-unknown   # once
+sh web/build.sh
+python3 -m http.server 8080 --directory web  # open http://localhost:8080
+```
+
+`web/angora.js` loads `web/angora.wasm` and exposes `search(fen, variant, depth)`:
+
+```js
+import { loadAngora } from "./angora.js";
+
+const engine = await loadAngora();
+console.log(engine.search("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "orthodox", 4));
+// { best: "e2e4", score: 10, depth: 4, nodes: ..., pv: [...] }
+engine.dispose(); // release the result buffer and disable this wrapper
+```
+
+Run the consumer smoke test with `node web/consumer-test.mjs`. The module uses a small C ABI (`angora_alloc`, `angora_search`, `angora_result_len`, `angora_free`)
+and has no JavaScript or wasm-bindgen dependencies. `web/index.html` is a runnable browser demo.
+
 In crazyhouse a promoted piece carries an optional eighth FEN field listing its square
 (`... - d4`); if captured it returns to the hand as a pawn. Non-drop variants never emit
 it, and reject a non-empty one.

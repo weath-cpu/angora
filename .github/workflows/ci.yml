@@ -22,3 +22,9 @@ jobs:
         run: cargo test --release
       - name: Build release
         run: cargo build --release
+      - name: Install wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build WASM
+        run: sh web/build.sh
+      - name: WASM consumer smoke test
+        run: node web/consumer-test.mjs

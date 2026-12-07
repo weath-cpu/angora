@@ -14,7 +14,7 @@ use crate::variant::Variant;
 
 pub const MATE: i32 = 30_000;
 const INF: i32 = 32_000;
-const MATE_BOUND: i32 = MATE - 200;
+pub const MATE_BOUND: i32 = MATE - 200;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -136,6 +136,28 @@ const ASPIRATION_DELTA: i32 = 25;
 /// a perpetual check from recursing without bound.
 const QUIESCENCE_MAX_PLY: usize = 80;
 
+/// WASM has no ambient wall clock without a host shim. Depth/node searches do not need one;
+/// native builds keep the ordinary deadline and elapsed-time behavior.
+#[cfg(target_arch = "wasm32")]
+fn start_clock() -> Option<Instant> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_clock() -> Option<Instant> {
+    Some(Instant::now())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn deadline_after(_duration: Option<Duration>) -> Option<Instant> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn deadline_after(duration: Option<Duration>) -> Option<Instant> {
+    duration.map(|d| Instant::now() + d)
+}
+
 /// Depth of the null-move search: base three plies, plus one more per six remaining plies.
 const fn null_search_depth(depth: i32) -> i32 {
     depth - 1 - NULL_MOVE_REDUCTION - depth / NULL_MOVE_DIV
@@ -186,7 +208,7 @@ impl<'a> Searcher<'a> {
             order_bufs: Vec::new(),
             nodes: 0,
             max_nodes: limits.nodes,
-            deadline: limits.movetime.map(|d| Instant::now() + d),
+            deadline: deadline_after(limits.movetime),
             stop: false,
             external_stop,
         }
@@ -825,7 +847,7 @@ fn tt_megabytes() -> usize {
 
 /// Search `pos` under `limits` and return the best move found.
 pub fn search(pos: &mut Position, rules: &dyn GameRules, limits: Limits) -> SearchResult {
-    search_impl(pos, rules, limits, None)
+    search_impl(pos, rules, limits, None, None)
 }
 
 /// Search `pos` under `limits`, stopping promptly when `stop` is set by another thread.
@@ -835,7 +857,18 @@ pub fn search_with_stop(
     limits: Limits,
     stop: &AtomicBool,
 ) -> SearchResult {
-    search_impl(pos, rules, limits, Some(stop))
+    search_impl(pos, rules, limits, Some(stop), None)
+}
+
+/// Search with a callback for each completed iterative-deepening depth.
+pub fn search_with_stop_and_info(
+    pos: &mut Position,
+    rules: &dyn GameRules,
+    limits: Limits,
+    stop: &AtomicBool,
+    info: &mut dyn FnMut(&SearchResult),
+) -> SearchResult {
+    search_impl(pos, rules, limits, Some(stop), Some(info))
 }
 
 fn search_impl(
@@ -843,6 +876,7 @@ fn search_impl(
     rules: &dyn GameRules,
     limits: Limits,
     external_stop: Option<&AtomicBool>,
+    info: Option<&mut dyn FnMut(&SearchResult)>,
 ) -> SearchResult {
     let megabytes = tt_megabytes();
     let mut tt = TT_CACHE
@@ -850,7 +884,7 @@ fn search_impl(
         .filter(|tt| tt.megabytes() == megabytes)
         .unwrap_or_else(|| Tt::new(megabytes));
     tt.clear();
-    let result = run_search(pos, rules, limits, &mut tt, external_stop);
+    let result = run_search(pos, rules, limits, &mut tt, external_stop, info);
     TT_CACHE.with(|cache| *cache.borrow_mut() = Some(tt));
     result
 }
@@ -861,8 +895,9 @@ fn run_search(
     limits: Limits,
     tt: &mut Tt,
     external_stop: Option<&AtomicBool>,
+    mut info: Option<&mut dyn FnMut(&SearchResult)>,
 ) -> SearchResult {
-    let started = Instant::now();
+    let started = start_clock();
     let mut engine = Searcher::new(pos, rules, limits, tt, external_stop);
 
     let mut root_moves = Vec::new();
@@ -921,13 +956,18 @@ fn run_search(
         result.score = score;
         result.depth = depth;
         result.pv = engine.extract_pv(best_move, depth as usize);
+        result.nodes = engine.nodes;
+        result.elapsed = started.map(|s| s.elapsed()).unwrap_or(Duration::ZERO);
+        if let Some(callback) = &mut info {
+            callback(&result);
+        }
         if score.abs() > MATE_BOUND {
             break;
         }
     }
 
     result.nodes = engine.nodes;
-    result.elapsed = started.elapsed();
+    result.elapsed = started.map(|s| s.elapsed()).unwrap_or(Duration::ZERO);
     result
 }
 
