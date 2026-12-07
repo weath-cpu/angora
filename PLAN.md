@@ -1,21 +1,30 @@
 # Project review plan
 
 Fresh-eyes review of the whole repository. Items are ordered by expected user impact, with
-correctness and interoperability ahead of strength tuning and measurement polish. The WASM
-wrapper, C ABI, demo, and consumer test are already complete and are listed at the bottom so
-they are not reopened.
+correctness and interoperability ahead of strength tuning and measurement polish. All items
+found by the review are now complete. The WASM wrapper, C ABI, demo, and consumer test are
+listed at the bottom so they are not reopened.
 
 ## Open work, greatest to least
 
-1. **Widen match samples** — the default match is eight games. Keep the small default for a
-   quick signal, but use the long opening set and more games before making strength claims.
-
-No new item from the review outranks this one. The null/LMR retest is settled below with a
-repeatable benchmark and measured guards; all threshold constants stayed at their current
-values.
+No reviewed item remains open. The last one, widening match samples, is complete below, and
+no new finding from this review outranks it. External-engine calibration remains a separate
+roadmap gap, not a blocker for this review.
 
 ## Completed in this review
 
+- **Widen match samples** — **done in this pass**. The existing `angora match` harness now
+  reports a 95% Elo interval and elapsed time, accepts an explicit `--seed`, and can compare
+  the shipped search against an aggressive null/LMR configuration with
+  `--engine-tuning aggressive`. It plays the long set's 128 distinct openings from both
+  colours, 256 distinct games, at equal fixed nodes. Full sample:
+  `angora match --engine-tuning aggressive --opponent self --games 256 --nodes 2000 --openings long --threads 8 --seed 20261206`
+  → **97 W, 58 D, 101 L**, score **49.2% (0.49)**, Elo **−5** (95% **−43..32**) in
+  **56.62 s**. An identical rerun matched every game line and the score line, so the seed
+  and opening set reproduce the sample. The aggressive variant is not measurably better; the
+  current null/LMR thresholds stand and no constant changed. New tests cover the match
+  statistics, fixed-seed replay, and that the aggressive tuning keeps the check/tactic
+  guards; the existing null-material and check guards still pass.
 - **Null/LMR threshold retest** — added a repeatable fixed-depth suite to `angora bench`
   (start position depth 6, pawn-ending depth 8, Kiwipete depth 5, position 4 depth 5,
   knight-fork depth 6) reporting nodes, time, score and best move. The aggressive alternatives

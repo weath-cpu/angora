@@ -369,7 +369,12 @@ Also landed:
   Kiwipete 49,747, position 4 20,171, knight-fork 2,004. The start tree shrinks, but the
   Kiwipete tree grows badly with the null settings, and the earlier fixed-time match was
   −48 Elo (40–3–53 over 96 games), so the current null formula (minimum depth 3, reduction
-  `2 + depth/6`) and LMR settings (minimum depth 3, three full-width moves, step 3) stay. Two correctness guards were fixed: checking quiet moves are
+  `2 + depth/6`) and LMR settings (minimum depth 3, three full-width moves, step 3) stay.
+  A widened fixed-node match on the full long set (128 openings, 256 games) scored
+  97–58–101 for the aggressive build, score 0.49, Elo −5 with a 95% interval of −43..32;
+  the aggressive variant is therefore not outside the error bar and the constants stay.
+  `angora match --engine-tuning aggressive` reproduces that comparison, and the same seed
+  and openings replayed every game line identically. Two correctness guards were fixed: checking quiet moves are
   no longer reduced, and `has_non_pawn_material` no longer counts a king, so king-and-pawns
   endings cannot take the null move. The final suite is start 34,681/score 10/`e2e4`, pawn
   ending 4,603/10/`e1d1`, Kiwipete 51,392/−6/`e2a6`, position 4 20,961/−489/`c4c5`, and
@@ -547,8 +552,11 @@ Later:
 ## Known gaps (deliberately not there yet)
 
 - Long-time-control and external-opponent validation of the null/LMR thresholds is still
-  open. The local retest is complete: the aggressive settings remain rejected on nodes and
-  the earlier fixed-time match, and all threshold constants stay at their current values.
+  open. The local retest is complete: the aggressive settings remain rejected on nodes, the
+  earlier fixed-time match, and the widened 256-game fixed-node match (97–58–101, −5 Elo,
+  95% −43..32), and all threshold constants stay at their current values. The widen-match
+  harness itself now reports a 95% Elo interval, elapsed time and an explicit seed; the
+  default match remains a quick eight-game signal.
 - Standard FEN has no promoted bit. Angora writes an eighth field (`... - d4,e5`) only for
   drop variants that actually contain promoted pieces; non-drop FENs remain byte-identical.
   A foreign tool that does not know the field will ignore or reject the extra field, so it
@@ -581,10 +589,12 @@ Later:
   limited to zero-window nodes and a fail-high now needs a legal move, so a stalemate
   cannot cut; the tactical suite is small (five known positions, one budget) and does
   not measure elo.
-- Matches are tiny (four openings by default, eight games; work-limited by fixed depth or
-  fixed nodes unless `--movetime` is given), so the elo estimate is coarse: depth 4 vs depth 1
-  is a shutout (clamped at ±800) and depth 4 vs depth 3 is 50% within noise, and the fixed-time
-  rounds above rest on 20–48-game samples from a temporary 12-opening set. The external reference is now measured
+- The default match is deliberately tiny (four openings, eight games; work-limited by fixed
+  depth or fixed nodes unless `--movetime` is given), so its elo estimate is coarse: depth 4
+  vs depth 1 is a shutout (clamped at ±800) and depth 4 vs depth 3 is 50% within noise. The
+  `long` set is the widened path: 128 openings from both colours, 256 distinct games, with a
+  95% interval and elapsed time in the summary. The fixed-time rounds above still rest on
+  20–48-game samples from a temporary 12-opening set. The external reference is now measured
   (Stockfish 19 at 100/250/500 ms, 16 games per budget on eight openings: 0–0–48, score
   0.00, elo at the −800 clamp, roughly −800 to −450 at 95%), so self-play and the internal
   reference only measure this search against itself. The recorded calibrated ladder
@@ -870,8 +880,10 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    Kiwipete depth 5, position 4 depth 5 and knight-fork depth 6. The aggressive alternatives
    were measured (see the threshold section above); the start node count falls sharply but
    Kiwipete grows 51,392 → 71,705 with the aggressive null settings, and the prior fixed-time
-   match remained −48 Elo, so `NULL_MOVE_MIN_DEPTH = 3`, `NULL_MOVE_DIV = 6`,
-   `LMR_MIN_DEPTH = 3`, `LMR_FULL_MOVES = 3` and `LMR_STEP = 3` stand. The review did find two
+   match remained −48 Elo. The widened fixed-node match (128 openings, 256 games) then scored
+   the aggressive build 97–58–101, score 0.49, Elo −5 (95% −43..32), so it is not outside the
+   error bar and `NULL_MOVE_MIN_DEPTH = 3`, `NULL_MOVE_DIV = 6`, `LMR_MIN_DEPTH = 3`,
+   `LMR_FULL_MOVES = 3` and `LMR_STEP = 3` stand. The review did find two
    guard bugs: checking quiet moves were reduced, and the null material guard counted kings,
    so king-and-pawn endings passed. Both are fixed and tested; the depth-6 tree is now 34,681
    nodes with the same score (10) and move (`e2e4`), and the fixed self-play baseline has

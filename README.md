@@ -35,6 +35,10 @@ cargo run --release -- match --variant predator --opponent baseline --games 64 -
 # openings: --games 64 is 64 distinct games, --games 128 is 128, --games 256 uses all 128. The
 # match line prints the openings and distinct games it actually plays.
 cargo run --release -- match           # reference / self-play match; --movetime MS for a timed run
+cargo run --release -- match --engine-tuning aggressive --opponent self --games 256 --nodes 2000 --openings long  # null/LMR A/B, 256 games
+# The match summary reports W-L-D, score, Elo, a 95% interval and elapsed time. A fixed seed,
+# opening set and fixed node/depth limit replay the same games; --engine-tuning current is the
+# default. The full long set is 128 openings played from both colours.
 cargo run --release -- match --engine stockfish --openings long  # play a foreign UCI engine
 cargo run --release -- match --games 32 --nodes 40000 --engine stockfish --engine-nodes 90000 --engine-elo 1320 --openings long  # fixed-node 1320 ladder
 # --nodes fixes Angora's work per move and is the foreign default; --engine-nodes overrides that default.

@@ -127,6 +127,58 @@ const LMR_MIN_DEPTH: i32 = 3;
 const LMR_FULL_MOVES: usize = 3;
 const LMR_STEP: i32 = 3;
 
+/// Knobs that stay fixed for ordinary searches but can be varied in a match, so two
+/// threshold settings can be compared in one binary without changing the default API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchTuning {
+    null_min_depth: i32,
+    null_reduction: i32,
+    null_div: i32,
+    lmr_min_depth: i32,
+    lmr_full_moves: usize,
+    lmr_step: i32,
+}
+
+impl SearchTuning {
+    /// The shipped thresholds.
+    pub const fn current() -> SearchTuning {
+        SearchTuning {
+            null_min_depth: NULL_MOVE_MIN_DEPTH,
+            null_reduction: NULL_MOVE_REDUCTION,
+            null_div: NULL_MOVE_DIV,
+            lmr_min_depth: LMR_MIN_DEPTH,
+            lmr_full_moves: LMR_FULL_MOVES,
+            lmr_step: LMR_STEP,
+        }
+    }
+
+    /// The wider null/LMR variant measured against the shipped thresholds.
+    pub const fn aggressive() -> SearchTuning {
+        SearchTuning {
+            null_min_depth: 2,
+            null_reduction: 4,
+            null_div: 6,
+            lmr_min_depth: 2,
+            lmr_full_moves: 1,
+            lmr_step: 3,
+        }
+    }
+
+    const fn null_depth(self, depth: i32) -> i32 {
+        depth - 1 - self.null_reduction - depth / self.null_div
+    }
+
+    const fn lmr_depth(self, depth: i32) -> i32 {
+        1 + (depth - self.lmr_min_depth) / self.lmr_step
+    }
+}
+
+impl Default for SearchTuning {
+    fn default() -> SearchTuning {
+        SearchTuning::current()
+    }
+}
+
 /// Aspiration window: every iteration after the first starts this wide around the previous
 /// score and doubles on a fail until the score fits, so a stable position needs one search.
 /// The width was swept against 12 and 50 cp in interleaved A/Bs (see the roadmap); 25 cp
@@ -159,17 +211,6 @@ fn deadline_after(duration: Option<Duration>) -> Option<Instant> {
     duration.map(|d| Instant::now() + d)
 }
 
-/// Depth of the null-move search: base three plies, plus one more per six remaining plies.
-const fn null_search_depth(depth: i32) -> i32 {
-    depth - 1 - NULL_MOVE_REDUCTION - depth / NULL_MOVE_DIV
-}
-
-/// Reduction for a later quiet move: one ply at the minimum depth, one more per three
-/// extra plies.
-const fn lmr_depth(depth: i32) -> i32 {
-    1 + (depth - LMR_MIN_DEPTH) / LMR_STEP
-}
-
 struct Searcher<'a> {
     pos: &'a mut Position,
     rules: &'a dyn GameRules,
@@ -187,6 +228,7 @@ struct Searcher<'a> {
     deadline: Option<Instant>,
     stop: bool,
     external_stop: Option<&'a AtomicBool>,
+    tuning: SearchTuning,
 }
 
 impl<'a> Searcher<'a> {
@@ -196,6 +238,7 @@ impl<'a> Searcher<'a> {
         limits: Limits,
         tt: &'a mut Tt,
         external_stop: Option<&'a AtomicBool>,
+        tuning: SearchTuning,
     ) -> Searcher<'a> {
         Searcher {
             pos,
@@ -212,6 +255,7 @@ impl<'a> Searcher<'a> {
             deadline: deadline_after(limits.movetime),
             stop: false,
             external_stop,
+            tuning,
         }
     }
 
@@ -467,7 +511,7 @@ impl<'a> Searcher<'a> {
         beta: i32,
         in_check: &mut Option<bool>,
     ) -> bool {
-        depth >= NULL_MOVE_MIN_DEPTH
+        depth >= self.tuning.null_min_depth
             && alpha + 1 == beta
             && beta.abs() < MATE_BOUND
             && self.rules.allows_null_move()
@@ -493,7 +537,7 @@ impl<'a> Searcher<'a> {
     /// caller asks this before making the move, so it can decide whether the child check
     /// test is needed at all.
     const fn can_reduce(&self, depth: i32, i: usize, quiet: bool) -> bool {
-        quiet && depth >= LMR_MIN_DEPTH && i >= LMR_FULL_MOVES
+        quiet && depth >= self.tuning.lmr_min_depth && i >= self.tuning.lmr_full_moves
     }
 
     /// Late move reduction: how many plies shallower a later quiet move is searched first.
@@ -506,7 +550,7 @@ impl<'a> Searcher<'a> {
         if gives_check || !self.can_reduce(depth, i, quiet) {
             return 0;
         }
-        lmr_depth(depth)
+        self.tuning.lmr_depth(depth)
     }
 
     fn negamax(&mut self, depth: i32, mut alpha: i32, beta: i32, ply: usize) -> i32 {
@@ -558,7 +602,7 @@ impl<'a> Searcher<'a> {
         // below, so a stalemate node can never cut.
         if self.can_null_move(depth, alpha, beta, &mut in_check) {
             self.pos.make_null();
-            let score = -self.negamax(null_search_depth(depth), -beta, -beta + 1, ply + 1);
+            let score = -self.negamax(self.tuning.null_depth(depth), -beta, -beta + 1, ply + 1);
             self.pos.unmake_null();
             if self.stop {
                 return 0;
@@ -892,7 +936,18 @@ fn tt_megabytes() -> usize {
 
 /// Search `pos` under `limits` and return the best move found.
 pub fn search(pos: &mut Position, rules: &dyn GameRules, limits: Limits) -> SearchResult {
-    search_impl(pos, rules, limits, None, None)
+    search_impl(pos, rules, limits, None, None, SearchTuning::current())
+}
+
+/// Search with explicit null/LMR tuning. Ordinary searches use [`search`], which keeps the
+/// shipped [`SearchTuning::current`] settings.
+pub fn search_with_tuning(
+    pos: &mut Position,
+    rules: &dyn GameRules,
+    limits: Limits,
+    tuning: SearchTuning,
+) -> SearchResult {
+    search_impl(pos, rules, limits, None, None, tuning)
 }
 
 /// Search `pos` under `limits`, stopping promptly when `stop` is set by another thread.
@@ -902,7 +957,14 @@ pub fn search_with_stop(
     limits: Limits,
     stop: &AtomicBool,
 ) -> SearchResult {
-    search_impl(pos, rules, limits, Some(stop), None)
+    search_impl(
+        pos,
+        rules,
+        limits,
+        Some(stop),
+        None,
+        SearchTuning::current(),
+    )
 }
 
 /// Search with a callback for each completed iterative-deepening depth.
@@ -913,7 +975,14 @@ pub fn search_with_stop_and_info(
     stop: &AtomicBool,
     info: &mut dyn FnMut(&SearchResult),
 ) -> SearchResult {
-    search_impl(pos, rules, limits, Some(stop), Some(info))
+    search_impl(
+        pos,
+        rules,
+        limits,
+        Some(stop),
+        Some(info),
+        SearchTuning::current(),
+    )
 }
 
 fn search_impl(
@@ -922,6 +991,7 @@ fn search_impl(
     limits: Limits,
     external_stop: Option<&AtomicBool>,
     info: Option<&mut dyn FnMut(&SearchResult)>,
+    tuning: SearchTuning,
 ) -> SearchResult {
     let megabytes = tt_megabytes();
     let mut tt = TT_CACHE
@@ -929,7 +999,7 @@ fn search_impl(
         .filter(|tt| tt.megabytes() == megabytes)
         .unwrap_or_else(|| Tt::new(megabytes));
     tt.clear();
-    let result = run_search(pos, rules, limits, &mut tt, external_stop, info);
+    let result = run_search(pos, rules, limits, &mut tt, external_stop, info, tuning);
     TT_CACHE.with(|cache| *cache.borrow_mut() = Some(tt));
     result
 }
@@ -941,9 +1011,10 @@ fn run_search(
     tt: &mut Tt,
     external_stop: Option<&AtomicBool>,
     mut info: Option<&mut dyn FnMut(&SearchResult)>,
+    tuning: SearchTuning,
 ) -> SearchResult {
     let started = start_clock();
-    let mut engine = Searcher::new(pos, rules, limits, tt, external_stop);
+    let mut engine = Searcher::new(pos, rules, limits, tt, external_stop, tuning);
 
     let mut root_moves = Vec::new();
     movegen::generate_legal_into(engine.pos, engine.rules, &mut root_moves);
@@ -1021,12 +1092,21 @@ mod tests {
     use super::*;
     use crate::{movegen, remorse, rules};
 
+    fn searcher_with_tuning<'a>(
+        pos: &'a mut Position,
+        rules: &'a dyn GameRules,
+        tt: &'a mut Tt,
+        tuning: SearchTuning,
+    ) -> Searcher<'a> {
+        Searcher::new(pos, rules, Limits::depth(1), tt, None, tuning)
+    }
+
     fn searcher<'a>(
         pos: &'a mut Position,
         rules: &'a dyn GameRules,
         tt: &'a mut Tt,
     ) -> Searcher<'a> {
-        Searcher::new(pos, rules, Limits::depth(1), tt, None)
+        searcher_with_tuning(pos, rules, tt, SearchTuning::current())
     }
 
     #[test]
@@ -1051,6 +1131,49 @@ mod tests {
             s.reduction(6, 4, true, true),
             0,
             "a quiet move that gives check must keep full width"
+        );
+    }
+
+    #[test]
+    fn aggressive_tuning_keeps_the_guards() {
+        let rules = rules::find("orthodox").expect("orthodox");
+        let mut pos = rules.start_position();
+        let mut tt = Tt::new(1);
+        let s = searcher_with_tuning(
+            &mut pos,
+            rules.as_ref(),
+            &mut tt,
+            SearchTuning::aggressive(),
+        );
+        assert!(
+            s.can_reduce(2, 1, true),
+            "the aggressive LMR starts at depth 2"
+        );
+        assert_eq!(
+            s.reduction(6, 4, true, true),
+            0,
+            "aggressive tuning must still spare checking moves"
+        );
+        assert_eq!(
+            s.reduction(6, 4, false, false),
+            0,
+            "aggressive tuning must still spare tactics"
+        );
+
+        let mut in_check_pos = rules
+            .position("4r3/8/8/8/8/8/8/4KR2 w - - 0 1")
+            .expect("valid FEN");
+        let mut tt = Tt::new(1);
+        let mut s = searcher_with_tuning(
+            &mut in_check_pos,
+            rules.as_ref(),
+            &mut tt,
+            SearchTuning::aggressive(),
+        );
+        let mut in_check = None;
+        assert!(
+            !s.can_null_move(4, 0, 1, &mut in_check),
+            "aggressive tuning must not pass while in check"
         );
     }
 
@@ -1106,13 +1229,14 @@ mod tests {
     #[test]
     fn null_and_lmr_depths() {
         // Null move: base three plies plus one per six remaining plies.
-        assert_eq!(null_search_depth(3), 0);
-        assert_eq!(null_search_depth(6), 2);
-        assert_eq!(null_search_depth(12), 7);
+        let current = SearchTuning::current();
+        assert_eq!(current.null_depth(3), 0);
+        assert_eq!(current.null_depth(6), 2);
+        assert_eq!(current.null_depth(12), 7);
         // LMR: one ply at the minimum depth, one more per three extra plies.
-        assert_eq!(lmr_depth(LMR_MIN_DEPTH), 1);
-        assert_eq!(lmr_depth(LMR_MIN_DEPTH + 3), 2);
-        assert_eq!(lmr_depth(LMR_MIN_DEPTH + 6), 3);
+        assert_eq!(current.lmr_depth(LMR_MIN_DEPTH), 1);
+        assert_eq!(current.lmr_depth(LMR_MIN_DEPTH + 3), 2);
+        assert_eq!(current.lmr_depth(LMR_MIN_DEPTH + 6), 3);
         // The pre-tuning knobs: null and LMR from depth 3, three full-width moves, 25 cp.
         assert_eq!(NULL_MOVE_MIN_DEPTH, 3);
         assert_eq!(NULL_MOVE_DIV, 6);

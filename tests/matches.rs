@@ -137,6 +137,17 @@ fn duplicate_opening_positions_collapse() {
 }
 
 #[test]
+fn match_stats_reports_score_and_error() {
+    let stats = matches::MatchStats::new(40, 3, 53);
+    assert_eq!(stats.games, 96);
+    assert!((stats.score() - 0.4323).abs() < 1e-4);
+    assert!((stats.elo() + 47.2).abs() < 0.2);
+    let (low, high) = stats.elo_interval_95();
+    assert!(low < stats.elo() && stats.elo() < high);
+    assert!(low < -110.0 && high > 15.0, "interval {low}..{high}");
+}
+
+#[test]
 fn elo_estimate_matches_the_score() {
     assert_eq!(matches::elo(0.5), 0.0);
     assert!(
@@ -156,7 +167,7 @@ const SELF: &str = concat!(
     "game  2: opening 1 engine as black: draw in 126 plies (Draw(Repetition))\n",
     "game  3: opening 2 engine as white: draw in 236 plies (Draw(FiftyMove))\n",
     "game  4: opening 2 engine as black: draw in 236 plies (Draw(FiftyMove))\n",
-    "score 0.50/4: 0 wins 4 draws 0 losses, elo +0\n",
+            "games 4: 0 wins 4 draws 0 losses, score 50.0% (0.50), elo +0 (95% 0..0)\n",
 );
 
 /// The pre-parallel serial output against the fixed-seed random mover.
@@ -166,7 +177,7 @@ const RANDOM: &str = concat!(
     "game  2: opening 1 engine as black: win in 22 plies (Win { winner: Black, reason: Checkmate })\n",
     "game  3: opening 2 engine as white: win in 9 plies (Win { winner: White, reason: Checkmate })\n",
     "game  4: opening 2 engine as black: win in 12 plies (Win { winner: Black, reason: Checkmate })\n",
-    "score 1.00/4: 4 wins 0 draws 0 losses, elo +800\n",
+            "games 4: 4 wins 0 draws 0 losses, score 100.0% (1.00), elo +800 (95% 800..800)\n",
 );
 
 fn match_output(opponent: &str, threads: usize) -> Vec<u8> {
@@ -196,22 +207,45 @@ fn match_output(opponent: &str, threads: usize) -> Vec<u8> {
     output.stdout
 }
 
+fn stable_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| !line.starts_with("elapsed "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 #[test]
 fn fixed_matches_are_identical_across_thread_counts() {
     for (opponent, expected) in [("self", SELF), ("random", RANDOM)] {
         let serial = match_output(opponent, 1);
         assert_eq!(
-            String::from_utf8_lossy(&serial).as_ref(),
+            stable_output(&serial),
             expected,
             "{opponent} output at one thread differs from the pre-parallel baseline"
         );
         for threads in [2usize, 4] {
             let parallel = match_output(opponent, threads);
             assert_eq!(
-                String::from_utf8_lossy(&parallel).as_ref(),
+                stable_output(&parallel),
                 expected,
                 "{opponent} output differs at {threads} threads"
             );
         }
     }
+}
+
+#[test]
+fn fixed_seed_and_openings_replay_identically() {
+    let first = match_output("random", 2);
+    let second = match_output("random", 2);
+    assert_eq!(
+        stable_output(&first),
+        stable_output(&second),
+        "a fixed seed and opening set must replay the same match"
+    );
+    assert!(
+        matches::MatchStats::new(4, 0, 0).elo_interval_95() == (800.0, 800.0),
+        "a shutout reports the clamped interval"
+    );
 }

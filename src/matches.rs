@@ -6,7 +6,8 @@
 //! `--movetime` game sets a clock instead, so it varies but measures strength at a fixed
 //! time, while fixed node limits measure work instead of wall time. The reference opponent
 //! is this same search at a shallower depth; `Player::Uci` drives a foreign engine through
-//! the UCI adapter.
+//! the UCI adapter. [`MatchStats`] turns the W/L/D counts into a score, Elo and an approximate
+//! 95% interval, so a run is reported with its uncertainty instead of only a point estimate.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -37,6 +38,11 @@ pub enum Player {
     EngineRules {
         limits: Limits,
         rules: Box<dyn GameRules>,
+    },
+    /// The engine with explicit null/LMR tuning, used to compare threshold settings.
+    EngineTuned {
+        limits: Limits,
+        tuning: search::SearchTuning,
     },
     /// The reference opponent: this same search at a shallower depth.
     Reference(u32),
@@ -281,6 +287,9 @@ pub fn play_game_record(
                 limits,
                 rules: player_rules,
             } => search::search(&mut pos, player_rules.as_ref(), *limits).best,
+            Player::EngineTuned { limits, tuning } => {
+                search::search_with_tuning(&mut pos, rules, *limits, *tuning).best
+            }
             Player::Reference(depth) => search::search(&mut pos, rules, Limits::depth(*depth)).best,
             Player::Random(seed) => {
                 movegen::generate_legal_into(&mut pos, rules, &mut legal);
@@ -366,6 +375,63 @@ where
                 .expect("every game result is filled")
         })
         .collect()
+}
+
+/// Counts and derived statistics for one match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchStats {
+    pub games: usize,
+    pub wins: usize,
+    pub draws: usize,
+    pub losses: usize,
+}
+
+impl MatchStats {
+    pub fn new(wins: usize, draws: usize, losses: usize) -> MatchStats {
+        MatchStats {
+            games: wins + draws + losses,
+            wins,
+            draws,
+            losses,
+        }
+    }
+
+    /// Fraction of the available points, counting a draw as half a point.
+    pub fn score(&self) -> f64 {
+        if self.games == 0 {
+            return 0.0;
+        }
+        (self.wins as f64 + self.draws as f64 / 2.0) / self.games as f64
+    }
+
+    pub fn elo(&self) -> f64 {
+        elo(self.score())
+    }
+
+    /// Standard error of the mean game score from the observed W/L/D spread. This treats
+    /// each game as an independent observation, which is right for the paired opening set
+    /// because each line is played once from each colour.
+    pub fn score_error(&self) -> f64 {
+        if self.games < 2 {
+            return 0.0;
+        }
+        let score = self.score();
+        let squared = self.wins as f64 * (1.0 - score).powi(2)
+            + self.draws as f64 * (0.5 - score).powi(2)
+            + self.losses as f64 * score.powi(2);
+        (squared / (self.games as f64 - 1.0) / self.games as f64).sqrt()
+    }
+
+    /// Approximate 95% interval for the Elo difference. Each score bound is mapped through
+    /// the same logistic curve, so a score near a shutout gets a one-sided-looking interval
+    /// instead of an infinite derivative at exactly 0 or 1.
+    pub fn elo_interval_95(&self) -> (f64, f64) {
+        let score = self.score();
+        let margin = 1.96 * self.score_error();
+        let low = elo((score - margin).clamp(0.0, 1.0));
+        let high = elo((score + margin).clamp(0.0, 1.0));
+        (low, high)
+    }
 }
 
 /// Elo difference implied by a match score in `[0, 1]`, clamped to `±800` so a shutout

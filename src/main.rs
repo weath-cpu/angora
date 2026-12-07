@@ -56,7 +56,7 @@ fn usage() {
         "                                  run the known tactical suite; replay a match record;"
     );
     println!("                                  --ref-movetime sets the reference clock (default 100 ms)");
-    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--openings default|long] [--threads N] [--save FILE]");
+    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-tuning current|aggressive] [--seed N] [--openings default|long] [--threads N] [--save FILE]");
     println!("                                  --engine-elo N / --engine-skill N limit a foreign engine;");
     println!("                                  --engine-nodes N sets its node budget");
     println!("                [--opponent self|reference|random|baseline]");
@@ -526,6 +526,8 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     let mut engine_command: Option<String> = None;
     let mut engine_elo: Option<u32> = None;
     let mut engine_skill: Option<u32> = None;
+    let mut engine_tuning = "current";
+    let mut seed = 0x2026_1206u64;
     let mut save: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -549,6 +551,8 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
             "--opponent" => opponent = value,
             "--openings" => openings = value,
             "--engine" => engine_command = Some(value.clone()),
+            "--engine-tuning" => engine_tuning = value,
+            "--seed" => seed = value.parse().map_err(|_| "--seed needs a number")?,
             "--engine-elo" => {
                 engine_elo = Some(value.parse().map_err(|_| "--engine-elo needs a number")?)
             }
@@ -576,6 +580,14 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
         && (engine_elo.is_some() || engine_skill.is_some() || engine_nodes.is_some())
     {
         return Err("--engine-elo, --engine-skill and --engine-nodes need --engine".into());
+    }
+    if engine_command.is_some() && engine_tuning != "current" {
+        return Err("--engine-tuning is for the built-in engine".into());
+    }
+    if !matches!(engine_tuning, "current" | "aggressive") {
+        return Err(format!(
+            "unknown engine tuning {engine_tuning:?} (try current or aggressive)"
+        ));
     }
     let predator_eval_opponent = opponent == "baseline";
     if predator_eval_opponent && variant != "predator" {
@@ -659,6 +671,8 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     let repeats = games - played_distinct;
     let engine_spec = if variant == "predator" {
         format!("Predator evaluator, {}", limit_label(limits))
+    } else if engine_tuning == "aggressive" {
+        format!("{} (aggressive null/LMR)", limit_label(limits))
     } else {
         limit_label(limits)
     };
@@ -686,10 +700,17 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
         }
         None => None,
     };
+    let started = Instant::now();
     let (mut wins, mut draws, mut losses) = (0usize, 0usize, 0usize);
     let play = |n: usize| -> Result<angora::matches::GameRecord, String> {
         let (fen, engine_is_white) = pairs[n];
-        let engine = angora::matches::Player::Engine(limits);
+        let engine = match engine_tuning {
+            "aggressive" => angora::matches::Player::EngineTuned {
+                limits,
+                tuning: search::SearchTuning::aggressive(),
+            },
+            _ => angora::matches::Player::Engine(limits),
+        };
         let other = match &engine_command {
             Some(command) => angora::matches::Player::Uci {
                 engine: angora::uci::ForeignEngine::spawn_with_options(command, &engine_options)?,
@@ -702,7 +723,7 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
                     limits,
                     rules: Box::new(angora::predator::PredatorRules::baseline()),
                 },
-                _ => angora::matches::Player::Random(0x2026_1206),
+                _ => angora::matches::Player::Random(seed),
             },
         };
         let (white, black) = if engine_is_white {
@@ -759,10 +780,16 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     }
 
     let played = pairs.len();
-    let score = (wins as f64 + draws as f64 / 2.0) / played as f64;
+    let stats = angora::matches::MatchStats::new(wins, draws, losses);
+    let (elo_low, elo_high) = stats.elo_interval_95();
     println!(
-        "score {score:.2}/{played}: {wins} wins {draws} draws {losses} losses, elo {:+.0}",
-        angora::matches::elo(score)
+        "games {played}: {wins} wins {draws} draws {losses} losses, score {:.1}% ({:.2}), elo {:+.0} (95% {:.0}..{:.0})",
+        stats.score() * 100.0,
+        stats.score(),
+        stats.elo(),
+        elo_low,
+        elo_high
     );
+    println!("elapsed {:.2}s", started.elapsed().as_secs_f64());
     Ok(())
 }
