@@ -9,7 +9,7 @@ they are not reopened.
 
 1. **Custom variant files** — **done in this pass**. A data-only TOML loader now defines the
    board, one mirrored piece list, the start FEN, and pawn/drop/promotion/halfmove options.
-   `fen`, `perft`, `divide`, `play`, `move`, and `uci` accept `--variant-file FILE`. Tests
+   `fen`, `perft`, `divide`, `play`, `move`, `pgn`, and `uci` accept `--variant-file FILE`. Tests
    cover the grammar, validation failures, promotion defaults, drop/halfmove options, and
    the CLI path. File-defined castling is intentionally still a Rust-only `CastlingSpec`;
    a start FEN containing castling rights is rejected with a clear error.
