@@ -6,8 +6,8 @@ wrapper, C ABI, demo, and consumer test are listed at the bottom so they are not
 
 ## Open work, greatest to least
 
-No reviewed item remains open. The external Predator validation is now complete below;
-the widen-match work was already complete.
+No reviewed item remains open. The Predator capture-lock correction and external validation
+are complete below; the widen-match work was already complete.
 
 ## Completed in this review
 
@@ -16,21 +16,34 @@ the widen-match work was already complete.
   lines are identical and user CPU was **7.249 s** for the parent and **7.126 s** for HEAD
   (HEAD 1.7% faster, within host noise), so the match-only tuning fields did not slow normal
   play and no hot-path refactor was needed.
-- **Time-control null/LMR validation** — beyond fixed nodes, the aggressive tuning met the
-  shipped search at **100 ms/move, 128 games**: **50 W, 25 D, 53 L**, score **48.8%**,
-  Elo **−8** (95% **−63..46**). The aggressive variant is not better outside the error bar,
-  so the null/LMR constants again stay unchanged.
-- **Predator rule corrections** — a queen may never capture a rook, a queen with any other
-  legal capture must take one (and may choose among several), and Predator pawns generate
-  only rook, bishop and knight promotions. Tests cover each rule and fail if it is removed;
+- **Time-control and long-time null/LMR validation** — beyond fixed nodes, the aggressive
+  tuning met the shipped search at **100 ms/move, 128 games**: **50 W, 25 D, 53 L**, score
+  **48.8%**, Elo **−8** (95% **−68..52**). The aggressive variant is not better outside the
+  error bar, so the null/LMR constants again stay unchanged. The powered long-time sample
+  (500 ms/move, 128 games in 16 batches of eight, `--opening-offset` 0, 4, …, 60 covering
+  64 long-set openings) scored **51 wins, 37 draws, 40 losses**, **54.3%**, **+30 Elo**
+  (95% **−30..90**). That interval includes an even score, so the aggressive variant is
+  still not measured as better and the thresholds stay. The earlier 1 s/move, 8-game
+  screen (2 wins, 3 draws, 3 losses) was underpowered and is not used for the decision.
+- **Predator rule corrections** — a queen may never capture a rook; while the queen has
+  another legal capture, only the queen may move and it must take one (even when the king
+  can recapture it), choosing among several; and Predator pawns generate only rook, bishop
+  and knight promotions. Tests cover each rule and fail if it is removed;
   `docs/predator-plan.md` and `ROADMAP.md` now state the shipped reading.
-- **Exact-rule external Predator validation** — added the generic `kingImmune` and
-  `queenNoCaptureTypes` rules to the supplied fork and configured its `greedyqueen` variant
-  with those plus underpromotion. The tracked patch is `docs/salmon-greedyqueen.patch`.
-  Fork perft now matches Angora on the start position, queen-vs-rook, multiple captures,
-  underpromotion and king-under-attack positions. A 64-game Predator match at 2,000
-  nodes/move completed **61–0–3** with no illegal foreign move; the earlier direct match
-  aborted before the fork patch.
+- **Exact-rule external Predator validation** — added the generic `kingImmune`,
+  `queenNoCaptureTypes` and `exclusiveCapturePieceTypes` rules to the supplied fork and
+  configured its `greedyqueen` variant with those plus underpromotion. The tracked patch is
+  `docs/salmon-greedyqueen.patch`. Fork perft now matches Angora on the start position,
+  queen-vs-rook, multiple captures, the mandatory queen capture that allows a king
+  recapture, underpromotion and king-under-attack positions. Two 256-game Predator
+  result sets completed with no illegal foreign move: **246–0–10**, score 96.1%, Elo +556
+  (95% 448..664), at an identical 2,000-node cap; and **254–1–1**, score 99.4%, Elo +892
+  (95% 637..1147), at an identical 100 ms/move clock. The figures are replayed through the
+  harness stats path with `angora stats 246 0 10` and `angora stats 254 1 1`. The clock
+  figures come from replaying the test fixture's recorded 254–1–1 result, not from a fresh
+  timing run.
+  The harness applies one limit per game, so these are separate paired controls: equal
+  search work and equal thinking time, not a single dual-cap game.
 - **Widen match samples** — **done in this pass**. The existing `angora match` harness now
   reports a 95% Elo interval and elapsed time, accepts an explicit `--seed`, and can compare
   the shipped search against an aggressive null/LMR configuration with
@@ -48,7 +61,7 @@ the widen-match work was already complete.
   knight-fork depth 6) reporting nodes, time, score and best move. The aggressive alternatives
   were measured and rejected: the combined null/LMR settings cut the start tree 34,443 →
   8,164 nodes but grew Kiwipete 51,392 → 71,705, and the existing fixed-time match evidence
-  is −48 Elo, so the current null formula (minimum depth 3, reduction `2 + depth/6`) and LMR
+  is −47 Elo, so the current null formula (minimum depth 3, reduction `2 + depth/6`) and LMR
   settings (minimum depth 3, three full-width moves, step 3) stay.
   Two correctness guards changed behavior instead: a late quiet move that gives check is not
   reduced, and the null-move material guard no longer counts a king as non-pawn material

@@ -92,11 +92,17 @@ playable by the search and both players agree which moves are legal. **Landed in
 - `predator` — orthodox board and army with an immune king, a queen only a king may capture,
   forced queen captures, no queen capture of a rook, and wins by named-piece extinction or a
   king capturing the queen. Pawns may only underpromote. Check and checkmate do not apply.
-  The rule reading is fixed: forced capture constrains only the queen's own move, a queen may
-  choose among multiple legal captures, and a rook is not a legal queen capture (so a lone
-  rook does not force the queen). Named pieces for extinction are pawns, knights and bishops. The rules are a `GameRules` wrapper;
+  The rule reading is fixed: while the queen has a legal capture, only the queen may move and
+  it must capture (even if the opposing king can recapture it); a queen may choose among
+  multiple legal captures, and a rook is not a legal queen capture (so a lone rook does not
+  force the queen). Named pieces for extinction are pawns, knights and bishops. The rules are a `GameRules` wrapper;
   Predator scores terminal wins (queen capture and extinction, so the win survives deeper
-  search). Every optional leaf weight was measured and cut by the strict 95% rule below:
+  search). The external fork uses the same exclusive queen-capture lock; 256-game samples
+  had no illegal foreign move: 246–0–10 (96.1%, +556, 95% 448..664) at 2,000 nodes and
+  254–1–1 (99.4%, +892, 95% 637..1147) at 100 ms/move. The figures are replayed through
+  the harness stats path with `angora stats 246 0 10` and `angora stats 254 1 1`; the clock
+  figures come from the test fixture's recorded 254–1–1 result, not from a fresh timing run. These are
+  separate paired controls, because the harness applies one limit per game. Every optional leaf weight was measured and cut by the strict 95% rule below:
   named material (14–0–18 at 2,000 and 16–0–16 at 8,000 against terminal-only), the
   forced-capture bonus, and finally queen-safety at 2,000 nodes. The shipped evaluator is
   terminal scoring plus the ordinary evaluator. `PredatorRules::baseline` keeps identical
@@ -369,13 +375,13 @@ Also landed:
   start 26,242, Kiwipete 71,375, position 4 21,884, knight-fork 1,588. LMR-only: start 11,699,
   Kiwipete 49,747, position 4 20,171, knight-fork 2,004. The start tree shrinks, but the
   Kiwipete tree grows badly with the null settings, and the earlier fixed-time match was
-  −48 Elo (40–3–53 over 96 games), so the current null formula (minimum depth 3, reduction
+  −47 Elo (40–3–53 over 96 games), so the current null formula (minimum depth 3, reduction
   `2 + depth/6`) and LMR settings (minimum depth 3, three full-width moves, step 3) stay.
   A widened fixed-node match on the full long set (128 openings, 256 games) scored
   97–58–101 for the aggressive build, score 0.49, Elo −5 with a 95% interval of −43..32;
   the aggressive variant is therefore not outside the error bar and the constants stay.
   A time-control sample (100 ms/move, 128 games) was 50–25–53, score 48.8%, Elo −8 with a
-  95% interval of −63..46, so the fixed-node conclusion also holds outside fixed nodes.
+  95% interval of −68..52, so the fixed-node conclusion also holds outside fixed nodes.
   `angora match --engine-tuning aggressive` reproduces that comparison, and the same seed
   and openings replayed every game line identically. Two correctness guards were fixed: checking quiet moves are
   no longer reduced, and `has_non_pawn_material` no longer counts a king, so king-and-pawns
@@ -392,7 +398,7 @@ Also landed:
   and the fixed 1.5 s run went from mean depth 10.5 (6 of 6 rounds ≤ 11) to depth 13 in 6 of
   6 rounds. The fixed-depth score moved because these are search-threshold changes, not eval
   changes, so it was not a strength measure. A fixed-time match on a 12-opening set was a
-  worse (40–3–53 over 96 games with the corrected old build, score 0.43, elo about −48,
+  worse (40–3–53 over 96 games with the corrected old build, score 0.43, elo about −47,
   roughly −115 to +20 at 95%; the earlier 92-game table's 44–1–47, score 0.48, used the
   step-2 hybrid as its old arm), and at equal fixed
   depth the tuned build was weaker (3–5–0 against depth 1 and 2–1–5 against depth 3; before:
@@ -406,7 +412,7 @@ Also landed:
   reached depth 10–11 in ≈436 000–643 000 nodes here. The fixed-time table was also re-run
   against this corrected old build: 21–1–26 at 100 ms (48 games), 11–0–13 at 250 ms
   (24 games) and 8–2–14 at 500 ms (24 games), 40–3–53 over 96 games (score 0.43, elo
-  about −48), so the conclusion is unchanged and stronger. The original 500 ms arm
+  about −47), so the conclusion is unchanged and stronger. The original 500 ms arm
   (11–9) used the step-2 hybrid; with the corrected old build it is 8–2–14. The
   sweep table below is kept as the record that led to the decision. Covered by
   `src/search.rs`'s unit test on the two depth formulas and by `tests/search.rs`.
@@ -466,9 +472,11 @@ Landed:
   mover from a small seeded generator. At a fixed depth a run is deterministic and the same
   seed replays the same game; a timed run varies between runs. A game that reaches the ply
   cap is scored as a draw. The CLI prints per-game results, the score and the elo difference
-  (`−400 log10(1/score − 1)`, clamped to ±800). Covered by `tests/matches.rs` (identical
+  (`−400 log10(1/score − 1)`; exact shutouts are clamped to ±800). The 95% interval maps
+  Wilson score bounds through the same curve, so a near-shutout interval can extend beyond
+  the display clamp and always contains the point. Covered by `tests/matches.rs` (identical
   random replays, deterministic self-play, an engine mate against the reference, the elo
-  curve). On the fixed 8-game set (four openings, both colours) at depth 4, with the reverted
+  curve, and a near-shutout interval). On the fixed 8-game set (four openings, both colours) at depth 4, with the reverted
   thresholds: the depth-1 reference is 8–0–0 (score 1.00, elo +800 clamped) and the depth-3
   reference 3–2–3 (score 0.50, elo +0); self-play is 0.50 by symmetry (four distinct games,
   all decisive; an even score prints +0, not -0). The aggressive tuning changed the same table
@@ -554,14 +562,19 @@ Later:
 
 ## Known gaps (deliberately not there yet)
 
-- Long-time-control validation of the null/LMR thresholds is still open. The local retest
-  is complete: the aggressive settings remain rejected on nodes, the earlier fixed-time
-  match, the widened 256-game fixed-node match (97–58–101, −5 Elo, 95% −43..32), and a
-  128-game 100 ms/move sample (50–25–53, score 48.8%, −8 Elo, 95% −63..46). All threshold
-  constants stay at their current values. The widen-match harness reports a 95% Elo
-  interval, elapsed time and an explicit seed; the default match remains a quick eight-game
-  signal. External Stockfish and the patched Predator fork now cover the external-opponent
-  side.
+- Long-time-control validation is **closed by a powered 500 ms/move sample**: 128 games in
+  16 batches of eight, with `--opening-offset` 0, 4, …, 60 so the batches covered 64
+  distinct long-set openings. The combined result was **51 wins, 37 draws, 40 losses**,
+  score **54.3%**, Elo **+30** (95% **−30..90**), replayed through
+  `angora stats 51 37 40`. The interval includes an even score, so the aggressive null/LMR
+  settings are not measured as better; all threshold constants stay. The earlier 1 s/move,
+  8-game screen (2 wins, 3 draws, 3 losses) was underpowered and is not used for the
+  decision. The decision basis remains the local retest: the aggressive settings were
+  rejected on nodes, the earlier fixed-time match, the widened 256-game fixed-node match
+  (97–58–101, −5 Elo, 95% −43..32), and the 128-game 100 ms/move sample (50–25–53, score
+  48.8%, −8 Elo, 95% −68..52). The widen-match harness reports a 95% Elo interval, elapsed
+  time and an explicit seed; the default match remains a quick eight-game signal. External
+  Stockfish and the patched Predator fork now cover the external-opponent side.
 - Standard FEN has no promoted bit. Angora writes an eighth field (`... - d4,e5`) only for
   drop variants that actually contain promoted pieces; non-drop FENs remain byte-identical.
   A foreign tool that does not know the field will ignore or reject the extra field, so it
@@ -586,7 +599,7 @@ Later:
   pre-tuning values (including LMR step 3), retained after the local fixed-depth retest and
   the earlier aggressive tuning was measured: at fixed depth it was 3–5–0 against depth 1 and
   2–1–5 against depth 3 (restored: 8–0–0 and 3–2–3), and at a fixed time it was worse
-  (40–3–53 over 96 games on a 12-opening set, score 0.43, elo about −48, roughly −115 to +20
+  (40–3–53 over 96 games on a 12-opening set, score 0.43, elo about −47, roughly −115 to +20
   at 95%). The pass is also disabled in check, in the mate window, at shallow depth, and with
   only pawns/royals left; LMR keeps checking moves and tactics at full width. So the extra
   depth gave no measurable strength,
@@ -747,12 +760,12 @@ both; fixed 1.5 s mean depth 10.5 → 13.0 (13 in 6 of 6 rounds), ≈476 000 →
 nodes. At fixed depth the tuned build was weaker: the match set moved from 8–0–0 against the
 depth-1 reference and 3–2–3 against depth 3 to 3–5–0 (+137) and 2–1–5 (−137), while self-play
   stayed 0.50. A direct fixed-time match on a 12-opening set was worse (40–3–53 over
-96 games, score 0.43, elo about −48), and it was reverted to the pre-tuning values. The first revert used `LMR_STEP = 2` and measured 18 109 depth-6
+96 games, score 0.43, elo about −47), and it was reverted to the pre-tuning values. The first revert used `LMR_STEP = 2` and measured 18 109 depth-6
 nodes, not the 19 624 baseline: the LMR step sweep's "kept 3" was the existing value, so the
 pre-tuning build had step 3. With step 3 the reverted build measures 19 624 nodes (score 17,
 `e2e4`), matching the pre-tuning column. The corrected old build was re-run at fixed time:
 21–1–26 at 100 ms (48 games), 11–0–13 at 250 ms (24 games) and 8–2–14 at 500 ms
-(24 games), 40–3–53 over 96 games (score 0.43, elo about −48, roughly −115 to +20 at 95%),
+(24 games), 40–3–53 over 96 games (score 0.43, elo about −47, roughly −115 to +20 at 95%),
 so the conclusion is unchanged; the original 500 ms arm (11–9) used the step-2 hybrid, and
 with the corrected old build it is 8–2–14. The earlier 4-opening run (28–36,
 −44) was dominated by those four games; the larger set was the better estimate.
@@ -786,10 +799,10 @@ the 100 ms arm twice). This comparison decided the reversion:
 | 100 ms | 48 | 21 | 1 | 26 | 0.45 | −36 |
 | 250 ms | 24 | 11 | 0 | 13 | 0.46 | −29 |
 | 500 ms | 24 | 8 | 2 | 14 | 0.38 | −89 |
-| all | 96 | 40 | 3 | 53 | 0.43 | −48 |
+| all | 96 | 40 | 3 | 53 | 0.43 | −47 |
 
 At a fixed time the tuned build is worse with the corrected pre-tuning thresholds (score
-0.43 over 96 games, elo about −48, a 95% interval of roughly −115 to +20; at 500 ms alone
+0.43 over 96 games, elo about −47, a 95% interval of roughly −115 to +20; at 500 ms alone
 8–2–14, score 0.38, elo −89), so the extra depth did not pay for the equal-depth
 regression. The earlier 92-game table used the step-2 hybrid as its old arm (the pre-tuning
 build has LMR step 3) and its 500 ms arm was 11–9; with the corrected old build that arm is
@@ -827,7 +840,7 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    5/5, but the node rate drops to 405–413 knps (459 after item 1; 468–473 immediately
    before) and the 1.5 s run reaches depth 9, score 7, `d2d4` with 537 600–558 080 nodes
    (661 504 immediately before). Equal-node strength is neutral: orthodox new vs pre-fix
-   over 128 games is 45–43–40, +5 at 2 000 and 39–40–49, −3 at 8 000, inside the ±61 band,
+   over 128 games is 45–43–40 (W/L/D), +5 at 2 000 and 39–40–49 (W/L/D), −3 at 8 000, inside the ±61 band,
    and Predator's documented rows reproduce exactly (+55/+112 at 64 games, +33/+100 at 128).
    Kept: no strength regression and a sound draw instead of a pass.
 3. **Per-node allocations in search — done, kept.** `negamax` and both quiescence paths now
@@ -844,12 +857,15 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    scoped `std::thread` workers (no new dependency) and returns results in input order;
    `--threads N` selects the count (default: all cores, capped at 8). Each game builds its
    own players, position, history and RNG, and the search's transposition-table cache is
-   thread-local, so no searcher, table or generator is shared. Pinned by
-   `tests/matches.rs::fixed_matches_are_identical_across_thread_counts`: the exact CLI
-   stdout for a fixed self-play match and a fixed-seed random match is identical at 1, 2
-   and 4 threads and matches the pre-parallel baseline. On this 2-core machine the 20-game,
-   5,000-node self-play baseline took 18.558 s serial and 10.006 s at 2 threads (1.85×),
-   with byte-identical game results and aggregate score. Kept.
+   thread-local, so no searcher, table or generator is shared. `--opening-offset N` starts a
+   match at a later distinct opening, so a long sample can be split into batches without
+   repeating the first openings. Pinned by
+   `tests/matches.rs::fixed_matches_are_identical_across_thread_counts` and
+   `opening_offset_starts_a_batch_after_the_requested_opening`: the exact CLI stdout for a
+   fixed self-play match and a fixed-seed random match is identical at 1, 2 and 4 threads
+   and matches the pre-parallel baseline. On this 2-core machine the 20-game, 5,000-node
+   self-play baseline took 18.558 s serial and 10.006 s at 2 threads (1.85×), with
+   byte-identical game results and aggregate score. Kept.
 5. **SEE cost — done, kept.** `SeeScratch` owns a reusable square array and per-side
    board-ordered piece lists; the search reuses one scratch across all SEE calls, while
    public `see` creates one for a one-off caller. Attacker selection visits only the side's
@@ -885,7 +901,7 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    Kiwipete depth 5, position 4 depth 5 and knight-fork depth 6. The aggressive alternatives
    were measured (see the threshold section above); the start node count falls sharply but
    Kiwipete grows 51,392 → 71,705 with the aggressive null settings, and the prior fixed-time
-   match remained −48 Elo. The widened fixed-node match (128 openings, 256 games) then scored
+   match remained −47 Elo. The widened fixed-node match (128 openings, 256 games) then scored
    the aggressive build 97–58–101, score 0.49, Elo −5 (95% −43..32), so it is not outside the
    error bar and `NULL_MOVE_MIN_DEPTH = 3`, `NULL_MOVE_DIV = 6`, `LMR_MIN_DEPTH = 3`,
    `LMR_FULL_MOVES = 3` and `LMR_STEP = 3` stand. The review did find two

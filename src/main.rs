@@ -27,6 +27,7 @@ fn main() {
         Some("uci") => cmd_uci(&args[1..]),
         Some("tactics") => cmd_tactics(&args[1..]),
         Some("bench") => cmd_bench(),
+        Some("stats") => cmd_stats(&args[1..]),
         Some("match") => cmd_match(&args[1..]),
         Some(other) => Err(format!("unknown command {other:?} (try `angora help`)")),
     };
@@ -50,13 +51,17 @@ fn usage() {
         "  replace <variant> with --variant-file FILE in fen, perft, divide, play, move, pgn and uci"
     );
     println!("  angora bench                    perft suite + search benchmark");
+    println!("  angora stats WINS DRAWS LOSSES  score, Elo and 95% interval for a recorded tally");
     println!("  angora uci [variant]           speak UCI on stdin/stdout");
     println!("  angora tactics [--depth D | --movetime MS] [--replay FILE [--reference CMD [--ref-movetime MS]]]");
     println!(
         "                                  run the known tactical suite; replay a match record;"
     );
     println!("                                  --ref-movetime sets the reference clock (default 100 ms)");
-    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-option NAME=VALUE] [--engine-tuning current|aggressive] [--seed N] [--openings default|long] [--threads N] [--save FILE]");
+    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-option NAME=VALUE] [--engine-tuning current|aggressive] [--seed N] [--openings default|long] [--opening-offset N] [--threads N] [--save FILE]");
+    println!(
+        "                                  --opening-offset starts a batch at an opening index;"
+    );
     println!("                                  --engine-elo N / --engine-skill N limit a foreign engine;");
     println!("                                  --engine-nodes N sets its node budget");
     println!("                [--opponent self|reference|random|baseline]");
@@ -523,6 +528,7 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     let mut opponent = "reference";
     let mut variant = "orthodox";
     let mut openings = "default";
+    let mut opening_offset = 0usize;
     let mut engine_command: Option<String> = None;
     let mut engine_elo: Option<u32> = None;
     let mut engine_skill: Option<u32> = None;
@@ -551,6 +557,11 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
             "--variant" => variant = value,
             "--opponent" => opponent = value,
             "--openings" => openings = value,
+            "--opening-offset" => {
+                opening_offset = value
+                    .parse()
+                    .map_err(|_| "--opening-offset needs a number")?
+            }
             "--engine" => engine_command = Some(value.clone()),
             "--engine-option" => {
                 let (name, value) = value
@@ -673,14 +684,16 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     // Drop transposed or repeated lines, so the sample cannot be inflated by the opening
     // list itself. Each opening is played from both colours.
     let fens = angora::matches::distinct_openings(list);
+    if opening_offset >= fens.len() {
+        return Err(format!(
+            "--opening-offset must be less than {} for this opening set",
+            fens.len()
+        ));
+    }
     // A complete opening set is `fens.len() * 2` games; a longer match repeats
-    // it in the same order, so `--games 32` really plays 32 games, not 16.
-    let pairs: Vec<(&str, bool)> = fens
-        .iter()
-        .flat_map(|fen| [(*fen, true), (*fen, false)])
-        .cycle()
-        .take(games)
-        .collect();
+    // it in the same order, so `--games 32` really plays 32 games, not 16. The
+    // optional offset starts a batch at a different opening.
+    let pairs = angora::matches::opening_pairs(&fens, opening_offset, games);
     let (openings_used, played_distinct) = angora::matches::distinct_game_budget(fens.len(), games);
     let repeats = games - played_distinct;
     let engine_spec = if variant == "predator" {
@@ -793,17 +806,41 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let played = pairs.len();
     let stats = angora::matches::MatchStats::new(wins, draws, losses);
+    print_match_stats(&stats);
+    println!("elapsed {:.2}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn print_match_stats(stats: &angora::matches::MatchStats) {
     let (elo_low, elo_high) = stats.elo_interval_95();
     println!(
-        "games {played}: {wins} wins {draws} draws {losses} losses, score {:.1}% ({:.2}), elo {:+.0} (95% {:.0}..{:.0})",
+        "games {}: {} wins {} draws {} losses, score {:.1}% ({:.2}), elo {:+.0} (95% {:.0}..{:.0})",
+        stats.games,
+        stats.wins,
+        stats.draws,
+        stats.losses,
         stats.score() * 100.0,
         stats.score(),
         stats.elo(),
         elo_low,
         elo_high
     );
-    println!("elapsed {:.2}s", started.elapsed().as_secs_f64());
+}
+
+fn cmd_stats(args: &[String]) -> Result<(), String> {
+    if args.len() != 3 {
+        return Err("stats needs WINS DRAWS LOSSES".into());
+    }
+    let wins = args[0]
+        .parse()
+        .map_err(|_| "stats needs WINS as a non-negative integer")?;
+    let draws = args[1]
+        .parse()
+        .map_err(|_| "stats needs DRAWS as a non-negative integer")?;
+    let losses = args[2]
+        .parse()
+        .map_err(|_| "stats needs LOSSES as a non-negative integer")?;
+    print_match_stats(&angora::matches::MatchStats::new(wins, draws, losses));
     Ok(())
 }

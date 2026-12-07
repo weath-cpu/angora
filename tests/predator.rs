@@ -93,6 +93,14 @@ fn queen_must_take_a_non_rook_capture() {
         find_move(&pos, rules.as_ref(), "d1", "d2").is_none(),
         "a quiet queen move is illegal while a non-rook capture exists"
     );
+    assert!(
+        find_move(&pos, rules.as_ref(), "a2", "a3").is_none(),
+        "a pawn may not move while the queen has a capture"
+    );
+    assert!(
+        find_move(&pos, rules.as_ref(), "e1", "e2").is_none(),
+        "the king may not move while the queen has a capture"
+    );
 }
 
 #[test]
@@ -106,6 +114,10 @@ fn queen_cannot_capture_a_rook() {
     assert!(
         find_move(&pos, rules.as_ref(), "d1", "d2").is_some(),
         "a rook is not a capture that forces the queen"
+    );
+    assert!(
+        find_move(&pos, rules.as_ref(), "a2", "a3").is_some(),
+        "other pieces may move when the only queen capture is illegal"
     );
 
     // A rook and a pawn are both on queen lines: the pawn is forced, the rook is still off.
@@ -130,6 +142,39 @@ fn queen_may_choose_between_captures() {
     assert!(
         find_move(&pos, rules.as_ref(), "d1", "d2").is_none(),
         "a quiet queen move is illegal while either capture exists"
+    );
+    assert!(
+        find_move(&pos, rules.as_ref(), "a2", "a3").is_none(),
+        "no other piece may move while either capture exists"
+    );
+}
+
+#[test]
+fn queen_must_capture_even_when_the_king_recaptures() {
+    let rules = predator();
+    // Qxd7 is mandatory, although the e8 king can recapture the queen and win. The h7
+    // pawn keeps Black from losing by named-piece extinction immediately after Qxd7.
+    let pos = position(rules.as_ref(), "4k3/3p3p/8/8/8/8/P7/3QK3 w - - 0 1");
+    let queen_takes = find_move(&pos, rules.as_ref(), "d1", "d7").expect("Qxd7 is legal");
+    assert!(
+        find_move(&pos, rules.as_ref(), "a2", "a3").is_none(),
+        "the pawn cannot wait while Qxd7 is available"
+    );
+    assert!(
+        find_move(&pos, rules.as_ref(), "e1", "e2").is_none(),
+        "the king cannot wait while Qxd7 is available"
+    );
+
+    let mut pos = pos;
+    pos.make(queen_takes, rules.variant());
+    let king_takes = find_move(&pos, rules.as_ref(), "e8", "d7").expect("Kxd7 recaptures");
+    pos.make(king_takes, rules.variant());
+    assert_eq!(
+        rules.outcome(&pos),
+        Some(Outcome::Win {
+            winner: Side::Black,
+            reason: WinReason::QueenCaptured,
+        })
     );
 }
 

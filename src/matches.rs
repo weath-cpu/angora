@@ -227,6 +227,17 @@ pub fn distinct_openings<'a>(fens: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Build the game order for a match, starting at an opening offset. A batch can therefore
+/// cover a different part of a long opening set without repeating the first openings.
+pub fn opening_pairs<'a>(fens: &'a [&'a str], offset: usize, games: usize) -> Vec<(&'a str, bool)> {
+    fens.iter()
+        .cycle()
+        .skip(offset)
+        .flat_map(|fen| [(*fen, true), (*fen, false)])
+        .take(games)
+        .collect()
+}
+
 /// Advance a small seeded generator, so random games are reproducible without a
 /// dependency.
 fn next_random(state: &mut u64) -> u64 {
@@ -422,14 +433,23 @@ impl MatchStats {
         (squared / (self.games as f64 - 1.0) / self.games as f64).sqrt()
     }
 
-    /// Approximate 95% interval for the Elo difference. Each score bound is mapped through
-    /// the same logistic curve, so a score near a shutout gets a one-sided-looking interval
-    /// instead of an infinite derivative at exactly 0 or 1.
+    /// Approximate 95% interval for the Elo difference. A Wilson score interval is used
+    /// before the logistic mapping because a normal approximation can put a bound past
+    /// 1.0 at a near-shutout score; clamping that bound then produces an Elo upper bound
+    /// below the point estimate. Wilson bounds stay ordered around the observed score.
     pub fn elo_interval_95(&self) -> (f64, f64) {
+        if self.games == 0 {
+            let point = elo(self.score());
+            return (point, point);
+        }
         let score = self.score();
-        let margin = 1.96 * self.score_error();
-        let low = elo((score - margin).clamp(0.0, 1.0));
-        let high = elo((score + margin).clamp(0.0, 1.0));
+        let n = self.games as f64;
+        let z = 1.96;
+        let denominator = 1.0 + z * z / n;
+        let center = (score + z * z / (2.0 * n)) / denominator;
+        let half = z * (score * (1.0 - score) / n + z * z / (4.0 * n * n)).sqrt() / denominator;
+        let low = elo((center - half).clamp(0.0, 1.0));
+        let high = elo((center + half).clamp(0.0, 1.0));
         (low, high)
     }
 }

@@ -26,7 +26,7 @@ cargo run --release -- variants        # list built-in variants
 cargo run --release -- bench           # perft suite + search benchmark
 cargo run --release -- play orthodox   # play it (e2e4, e7e8q to promote, quit to stop)
 cargo run --release -- play crazyhouse # drops: capture a piece, then type Q@e4 to drop it
-cargo run --release -- play predator   # Predator: immune king, protected/forced queen, no queen-takes-rook, underpromotion only
+cargo run --release -- play predator   # Predator: immune king, forced queen captures, no queen-takes-rook, underpromotion only
 cargo run --release -- play remorse    # Remorse: captures make a piece unable to capture again until a bishop absolves it
 cargo run --release -- match --variant predator --opponent baseline --games 64 --nodes 8000 --openings long  # Predator evaluator A/B
 # The shipped Predator evaluator is terminal wins plus the ordinary evaluator; every optional
@@ -35,7 +35,10 @@ cargo run --release -- match --variant predator --opponent baseline --games 64 -
 # match line prints the openings and distinct games it actually plays.
 cargo run --release -- match           # reference / self-play match; --movetime MS for a timed run
 cargo run --release -- match --engine-tuning aggressive --opponent self --games 256 --nodes 2000 --openings long  # null/LMR A/B, 256 games
-# The match summary reports W-L-D, score, Elo, a 95% interval and elapsed time. A fixed seed,
+# --opening-offset 4 starts a batch at the fifth distinct opening, so a long run can be
+# split into reproducible batches; sum the batch tallies through `angora stats`.
+cargo run --release -- stats 246 0 10  # replay a recorded W/D/L tally through the same score/elo/interval path
+# The match summary reports W/D/L, score, Elo, a 95% interval and elapsed time. A fixed seed,
 # opening set and fixed node/depth limit replay the same games; --engine-tuning current is the
 # default. The full long set is 128 openings played from both colours.
 cargo run --release -- match --engine stockfish --openings long  # play a foreign UCI engine

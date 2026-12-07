@@ -34,8 +34,9 @@ The request contained four rules:
 
 1. The king cannot be checked, checkmated, or captured.
 2. The queen cannot be captured by any piece except the opposing king.
-3. The queen must capture a piece if it can; a queen may never capture a rook. If several
-   legal captures exist, the queen may choose between them.
+3. The queen must capture a piece if it can; while it has a legal capture, no other piece may
+   move. A queen may never capture a rook. If several legal captures exist, the queen may
+   choose between them.
 4. A side wins when the opposing side has no knights, pawns, or bishops left. A side also wins
    if its king captures the opposing queen.
 
@@ -51,10 +52,12 @@ The interpretation that shipped:
   opposing queen is illegal. A king capture of the queen is legal and immediately wins for
   the capturing side.
 - **Forced queen capture** means: if the side to move's queen has at least one legal capture,
-  every queen move that does not capture is illegal. Other pieces are unaffected. A queen
-  capture of a rook is never legal, so a rook is not counted as an available capture and a
-  lone rook does not force the queen. If several non-rook captures exist, the queen may choose
-  between them and every one of those captures remains legal.
+  every non-capturing move is illegal, including moves by the king and every other piece.
+  Only the queen may move, and only by choosing one of its legal captures. A capture that
+  lets the opposing king recapture the queen is still mandatory. A queen capture of a rook
+  is never legal, so a rook is not counted as an available capture and a lone rook does not
+  force the queen. If several non-rook captures exist, the queen may choose between them
+  and every one of those captures remains legal.
 - **Underpromotion** is a promotion rule, not an evaluator preference: Predator's pawns
   generate rook, bishop and knight promotions only, and a move that promotes to queen is
   rejected at generation and parsing time.
@@ -204,12 +207,19 @@ and promotion all apply. Guilt applies to every piece, including the king and a 
 
 The supplied `salmon` fork at `e2165d5e` now has a matching `greedyqueen`:
 `docs/salmon-greedyqueen.patch` adds `kingImmune` (kings cannot be captured and check/king
-safety is not part of legality) and `queenNoCaptureTypes` (queen cannot capture a rook), then
-sets `greedyqueen` to those rules with `promotionPieceTypes = rbn`. Apply it from the fork
-root with `patch -p1 < docs/salmon-greedyqueen.patch`. Its perft matches Angora
-on the start position, queen-vs-rook, multiple queen captures, underpromotion and a king
-under attack. A 64-game Predator match at 2,000 nodes/move completed 61–0–3 with no illegal
-foreign move.
+safety is not part of legality), `queenNoCaptureTypes` (queen cannot capture a rook), and
+`exclusiveCapturePieceTypes` (while the queen has a legal capture, only the queen may
+move), then sets `greedyqueen` to those rules with `promotionPieceTypes = rbn`. Apply it
+from the fork root with `patch -p1 < docs/salmon-greedyqueen.patch`. Its perft matches
+Angora on the start position, queen-vs-rook, multiple queen captures, the mandatory queen
+capture that allows a king recapture, underpromotion and a king under attack. Two
+256-game Predator result sets completed with no illegal foreign move: **246–0–10**, score 96.1%, Elo +556 (95% 448..664) with an identical
+2,000-node cap; and **254–1–1**, score 99.4%, Elo +892 (95% 637..1147) with an identical
+100 ms/move clock. The figures are replayed through the harness stats path with
+`angora stats 246 0 10` and `angora stats 254 1 1`; the clock figures come from the
+test fixture's recorded 254–1–1 result, not from a fresh timing run. The harness applies one limit
+per game, so these are two paired controls rather than a single dual-cap game: the node
+sample matches search work, while the clock sample matches thinking time.
 
 ## Acceptance criteria
 

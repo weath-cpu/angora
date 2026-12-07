@@ -137,6 +137,20 @@ fn duplicate_opening_positions_collapse() {
 }
 
 #[test]
+fn opening_offset_starts_a_batch_after_the_requested_opening() {
+    let openings = ["a", "b", "c"];
+    assert_eq!(
+        matches::opening_pairs(&openings, 1, 4),
+        vec![("b", true), ("b", false), ("c", true), ("c", false)]
+    );
+    assert_eq!(
+        matches::opening_pairs(&openings, 2, 4),
+        vec![("c", true), ("c", false), ("a", true), ("a", false)],
+        "a batch wraps around the opening set"
+    );
+}
+
+#[test]
 fn match_stats_reports_score_and_error() {
     let stats = matches::MatchStats::new(40, 3, 53);
     assert_eq!(stats.games, 96);
@@ -145,6 +159,27 @@ fn match_stats_reports_score_and_error() {
     let (low, high) = stats.elo_interval_95();
     assert!(low < stats.elo() && stats.elo() < high);
     assert!(low < -110.0 && high > 15.0, "interval {low}..{high}");
+}
+
+#[test]
+fn elo_interval_brackets_a_near_shutout() {
+    let stats = matches::MatchStats::new(254, 1, 1);
+    assert!((stats.score() - 0.994140625).abs() < 1e-12);
+    assert!((stats.elo() - 891.84).abs() < 0.1);
+    let (low, high) = stats.elo_interval_95();
+    assert!(
+        low < stats.elo() && stats.elo() < high,
+        "point Elo {} escapes interval {low}..{high}",
+        stats.elo()
+    );
+    assert!((low - 636.6).abs() < 0.2, "lower bound {low}");
+    assert!((high - 1147.1).abs() < 0.2, "upper bound {high}");
+
+    assert_eq!(
+        matches::MatchStats::new(0, 0, 0).elo_interval_95(),
+        (-800.0, -800.0),
+        "an empty match still brackets its point estimate"
+    );
 }
 
 #[test]
@@ -167,7 +202,7 @@ const SELF: &str = concat!(
     "game  2: opening 1 engine as black: draw in 126 plies (Draw(Repetition))\n",
     "game  3: opening 2 engine as white: draw in 236 plies (Draw(FiftyMove))\n",
     "game  4: opening 2 engine as black: draw in 236 plies (Draw(FiftyMove))\n",
-            "games 4: 0 wins 4 draws 0 losses, score 50.0% (0.50), elo +0 (95% 0..0)\n",
+            "games 4: 0 wins 4 draws 0 losses, score 50.0% (0.50), elo +0 (95% -301..301)\n",
 );
 
 /// The pre-parallel serial output against the fixed-seed random mover.
@@ -177,8 +212,33 @@ const RANDOM: &str = concat!(
     "game  2: opening 1 engine as black: win in 22 plies (Win { winner: Black, reason: Checkmate })\n",
     "game  3: opening 2 engine as white: win in 9 plies (Win { winner: White, reason: Checkmate })\n",
     "game  4: opening 2 engine as black: win in 12 plies (Win { winner: Black, reason: Checkmate })\n",
-            "games 4: 4 wins 0 draws 0 losses, score 100.0% (1.00), elo +800 (95% 800..800)\n",
+            "games 4: 4 wins 0 draws 0 losses, score 100.0% (1.00), elo +800 (95% 7..800)\n",
 );
+
+#[test]
+fn stats_command_prints_recorded_comparison_tallies() {
+    for (tally, expected) in [
+        (
+            ["stats", "246", "0", "10"],
+            "games 256: 246 wins 0 draws 10 losses, score 96.1% (0.96), elo +556 (95% 448..664)",
+        ),
+        (
+            ["stats", "254", "1", "1"],
+            "games 256: 254 wins 1 draws 1 losses, score 99.4% (0.99), elo +892 (95% 637..1147)",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_angora"))
+            .args(tally)
+            .output()
+            .expect("run angora stats");
+        assert!(output.status.success(), "stats command failed: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(expected),
+            "unexpected stats output:\n{stdout}\nexpected to contain:\n{expected}"
+        );
+    }
+}
 
 fn match_output(opponent: &str, threads: usize) -> Vec<u8> {
     let threads = threads.to_string();
@@ -245,7 +305,7 @@ fn fixed_seed_and_openings_replay_identically() {
         "a fixed seed and opening set must replay the same match"
     );
     assert!(
-        matches::MatchStats::new(4, 0, 0).elo_interval_95() == (800.0, 800.0),
-        "a shutout reports the clamped interval"
+        matches::MatchStats::new(4, 0, 0).elo_interval_95().1 == 800.0,
+        "a shutout reports the clamped upper bound"
     );
 }

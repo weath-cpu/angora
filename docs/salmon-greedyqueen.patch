@@ -1,13 +1,15 @@
 diff --git a/src/parser.cpp b/src/parser.cpp
-index cc073449..043529f8 100644
+index cc073449..b675e20a 100644
 --- a/src/parser.cpp
 +++ b/src/parser.cpp
 @@ -594,0 +595 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
 +    parse_attribute("kingImmune", v->kingImmune);
 @@ -595,0 +597 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
 +    parse_attribute("queenNoCaptureTypes", v->queenNoCaptureTypes, v->pieceToChar);
+@@ -596,0 +599 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
++    parse_attribute("exclusiveCapturePieceTypes", v->exclusiveCapturePieceTypes, v->pieceToChar);
 diff --git a/src/position.cpp b/src/position.cpp
-index 57ca98a6..1772c7cc 100644
+index 57ca98a6..32863cc2 100644
 --- a/src/position.cpp
 +++ b/src/position.cpp
 @@ -639 +639 @@ void Position::set_state(StateInfo* si) const {
@@ -28,23 +30,32 @@ index 57ca98a6..1772c7cc 100644
 -  return bool(var->kingOnlyCaptureTypes & type_of(piece_on(capsq)));
 +  return   (var->queenNoCaptureTypes & captured && type_of(moved_piece(m)) == QUEEN)
 +        || bool(var->kingOnlyCaptureTypes & captured);
-@@ -1245,0 +1252,5 @@ bool Position::legal(Move m) const {
+@@ -1223,0 +1230,8 @@ bool Position::legal(Move m) const {
++  // An exclusive capture locks every other move until it has been made
++  if (   var->exclusiveCapturePieceTypes
++      && (   type_of(m) == DROP
++          || !capture(m)
++          || !(var->exclusiveCapturePieceTypes & type_of(moved_piece(m))))
++      && has_capture(var->exclusiveCapturePieceTypes))
++      return false;
++
+@@ -1245,0 +1260,5 @@ bool Position::legal(Move m) const {
 +  // King immunity removes check and king-safety constraints, after the mandatory-drop
 +  // and mandatory-capture rules above have had their say.
 +  if (var->kingImmune)
 +      return true;
 +
-@@ -2495,2 +2506,2 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
+@@ -2495,2 +2514,2 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
 -  st->checkersBB = givesCheck ? attackers_to(square<KING>(them), us) & pieces(us) : Bitboard(0);
 -  assert(givesCheck == bool(st->checkersBB));
 +  st->checkersBB = !var->kingImmune && givesCheck ? attackers_to(square<KING>(them), us) & pieces(us) : Bitboard(0);
 +  assert(var->kingImmune || givesCheck == bool(st->checkersBB));
-@@ -3812 +3823,2 @@ bool Position::pos_is_ok() const {
+@@ -3812 +3831,2 @@ bool Position::pos_is_ok() const {
 -  if (   pieceCount[make_piece(~sideToMove, KING)]
 +  if (   !var->kingImmune
 +      && pieceCount[make_piece(~sideToMove, KING)]
 diff --git a/src/variant.h b/src/variant.h
-index c1a6aa46..1642646f 100644
+index c1a6aa46..1d068a98 100644
 --- a/src/variant.h
 +++ b/src/variant.h
 @@ -156,0 +157,2 @@ struct Variant {
@@ -53,11 +64,17 @@ index c1a6aa46..1642646f 100644
 @@ -158,0 +161,2 @@ struct Variant {
 +  // Piece types a queen may not capture
 +  PieceSet queenNoCaptureTypes = NO_PIECE_SET;
+@@ -160,0 +165,3 @@ struct Variant {
++  // If any of these pieces has a legal capture, only those pieces may move,
++  // and only by capturing
++  PieceSet exclusiveCapturePieceTypes = NO_PIECE_SET;
 diff --git a/src/variants.ini b/src/variants.ini
-index 2c72e664..1c97fe4f 100644
+index 2c72e664..15a6863b 100644
 --- a/src/variants.ini
 +++ b/src/variants.ini
-@@ -2192,6 +2192,5 @@ materialCounting = none
+@@ -316,0 +317 @@
++# exclusiveCapturePieceTypes: when one of these pieces has a legal capture, only those piece types may move, and only by capturing [PieceSet] (default: )
+@@ -2192,6 +2193,6 @@ materialCounting = none
 -### Greedy Queen
 -# The queen must capture whenever it can, the queen can only be captured by
 -# the king, and there are two additional win conditions:
@@ -65,12 +82,15 @@ index 2c72e664..1c97fe4f 100644
 -# 2. Capturing the enemy queen with the king wins immediately.
 -# All of this is expressed with generic rules, no variant-specific code.
 +### Greedy Queen (Predator)
-+# Kings are immune to capture and to check-based legality. The queen must capture
-+# whenever it can, may never capture a rook, can only be captured by the king, and
-+# wins immediately when the king captures it. A side with no pawns, bishops or
-+# knights left loses. Pawns may only underpromote.
-@@ -2198,0 +2198 @@ materialCounting = none
++# Kings are immune to capture and to check-based legality. While the queen has a
++# legal capture, only the queen may move and it must capture; it may never capture
++# a rook, can only be captured by the king, and wins immediately when the king
++# captures it. A side with no pawns, bishops or knights left loses. Pawns may only
++# underpromote.
+@@ -2199 +2200,2 @@ materialCounting = none
+-mustCapturePieceTypes = q
 +kingImmune = true
-@@ -2200,0 +2201,2 @@ kingOnlyCaptureTypes = q
++exclusiveCapturePieceTypes = q
+@@ -2200,0 +2203,2 @@ kingOnlyCaptureTypes = q
 +queenNoCaptureTypes = r
 +promotionPieceTypes = rbn

@@ -5,11 +5,10 @@
 //! forbids a queen from capturing a rook, and ends the game on a king-captures-queen or
 //! named-piece extinction. Pawns may only underpromote.
 //!
-//! Rule reading used throughout: forced capture constrains only the queen's own move, so
-//! another piece may still move while the queen has a capture. A queen's available captures
-//! are the non-rook, non-queen, non-royal targets; because a rook is not a legal queen
-//! capture, a lone rook does not force the queen. Named pieces are pawns, knights and
-//! bishops.
+//! Rule reading used throughout: while the side to move's queen has a legal capture, only
+//! the queen may move, and it must capture. A queen's available captures are the non-rook,
+//! non-queen, non-royal targets; because a rook is not a legal queen capture, a lone rook
+//! does not force the queen. Named pieces are pawns, knights and bishops.
 
 use crate::board::{Move, Piece, Position};
 use crate::eval;
@@ -243,7 +242,7 @@ impl GameRules for PredatorRules {
         if self.is_queen(from) && self.is_rook(target) {
             return false;
         }
-        if self.is_queen(from) && target.is_empty() && self.queen_has_capture(pos) {
+        if self.queen_has_capture(pos) && (!self.is_queen(from) || target.is_empty()) {
             return false;
         }
         true
