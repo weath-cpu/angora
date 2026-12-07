@@ -3,7 +3,6 @@
 use crate::board::{Geometry, Move, Piece, Position, Sq, MOVE_EN_PASSANT};
 use crate::piece::{Atom, AtomKind, Cap, Side};
 use crate::rules::GameRules;
-use crate::see;
 use crate::variant::Variant;
 
 /// Number of whole `(dx, dy)` steps from `a` to the atom direction `(ax, ay)`, or 0 if not aligned.
@@ -331,22 +330,60 @@ pub(crate) fn atom_attacks(
     }
 }
 
-/// Is `sq` attacked by any piece of `by`?
-pub fn is_attacked(pos: &Position, sq: Sq, by: Side, v: &Variant) -> bool {
-    let b = by.idx();
-    for &from in pos.piece_squares(by) {
+/// Is `sq` attacked by any piece whose square is listed in `from_squares`? This is the one
+/// attack traversal; `is_attacked` and SEE's scratch-board legality test both call it.
+pub(crate) fn is_attacked_on(
+    squares: &[Piece],
+    geom: Geometry,
+    v: &Variant,
+    from_squares: &[Sq],
+    sq: Sq,
+) -> bool {
+    for &from in from_squares {
         if from == sq {
             continue;
         }
-        let piece = pos.square(from);
-        let spec = &v.pieces[b][piece.kind as usize];
+        let piece = squares[from as usize];
+        if piece.is_empty() {
+            continue;
+        }
+        let spec = &v.pieces[piece.side as usize][piece.kind as usize];
         for atom in &spec.atoms {
             if atom.cap == Cap::Not {
                 continue;
             }
-            if atom_attacks(&pos.squares, pos.geom, from, atom, sq) {
+            if atom_attacks(squares, geom, from, atom, sq) {
                 return true;
             }
+        }
+    }
+    false
+}
+
+/// Is `sq` attacked by any piece of `by`?
+pub fn is_attacked(pos: &Position, sq: Sq, by: Side, v: &Variant) -> bool {
+    is_attacked_on(&pos.squares, pos.geom, v, pos.piece_squares(by), sq)
+}
+
+/// Are any of `side`'s royal pieces attacked on a scratch-board layout? SEE uses this to test
+/// a candidate recapture against the same attack rules as legal move generation.
+pub(crate) fn royal_attacked_on(
+    squares: &[Piece],
+    geom: Geometry,
+    v: &Variant,
+    pieces: &[Vec<Sq>; 2],
+    side: Side,
+) -> bool {
+    let s = side.idx();
+    for &sq in &pieces[s] {
+        let piece = squares[sq as usize];
+        if piece.is_empty() || piece.side as usize != s {
+            continue;
+        }
+        if v.pieces[s][piece.kind as usize].royal
+            && is_attacked_on(squares, geom, v, &pieces[s ^ 1], sq)
+        {
+            return true;
         }
     }
     false
@@ -368,56 +405,15 @@ fn leaves_mover_safe(pos: &mut Position, v: &Variant, mover: Side, mv: Move) -> 
     safe
 }
 
-/// Does `see::is_pinned` cover every piece that could pin in this variant? It models straight
-/// sliders only. A hopper, or a slider in an exotic direction, can also expose a royal when
-/// the piece it screened moves, so the quiet-move fast path must fall back to make/unmake.
-fn pin_model_is_exact(v: &Variant) -> bool {
-    !v.pieces.iter().flatten().any(|spec| {
-        spec.atoms.iter().any(|atom| {
-            atom.cap != Cap::Not
-                && (atom.kind == AtomKind::Hop
-                    || (atom.kind == AtomKind::Slide
-                        && !matches!(
-                            (atom.dx, atom.dy),
-                            (1, 0)
-                                | (-1, 0)
-                                | (0, 1)
-                                | (0, -1)
-                                | (1, 1)
-                                | (1, -1)
-                                | (-1, 1)
-                                | (-1, -1)
-                        )))
-        })
-    })
-}
-
-/// Is a non-tactical move legal? A quiet move by a non-royal, unpinned piece cannot expose
-/// its own royal, so it needs no make/unmake; a royal move, a pinned piece, or a variant
-/// whose pinners the pin model does not cover falls back to the full test.
-fn quiet_move_is_legal(
-    pos: &mut Position,
-    rules: &dyn GameRules,
-    mv: Move,
-    exact_pins: bool,
-) -> bool {
+/// Is a non-tactical move legal? This runs only when no legal tactic exists (a possible
+/// stalemate leaf), so it uses the shared make / test / unmake rule instead of a second
+/// pin model.
+fn quiet_move_is_legal(pos: &mut Position, rules: &dyn GameRules, mv: Move) -> bool {
     if !rules.move_allowed(pos, mv) {
         return false;
     }
     let v = rules.variant();
     if !rules.checks_apply() || mv.is_state_change() {
-        return true;
-    }
-    if mv.is_drop() {
-        // A drop cannot expose a royal, but it can be illegal while in check unless it
-        // blocks; only the real make/unmake test knows.
-        return leaves_mover_safe(pos, v, pos.turn, mv);
-    }
-    let from = mv.from();
-    if pos.royal_squares(pos.turn).contains(&from) {
-        return leaves_mover_safe(pos, v, pos.turn, mv);
-    }
-    if exact_pins && !see::is_pinned(&pos.squares, pos.geom, v, from) {
         return true;
     }
     leaves_mover_safe(pos, v, pos.turn, mv)
@@ -459,13 +455,12 @@ fn retain_legal(
     // full pseudo-legal list. Test its quiet moves (castling and state changes included)
     // until one is legal. No legal move at all is a stalemate, which the caller can score
     // as a draw instead of stand-patting.
-    let exact_pins = pin_model_is_exact(v);
     for read in 0..pseudo_len {
         let mv = out[read];
         if is_tactical(pos, mv) {
             continue;
         }
-        if quiet_move_is_legal(pos, rules, mv, exact_pins) {
+        if quiet_move_is_legal(pos, rules, mv) {
             out.clear();
             return true;
         }

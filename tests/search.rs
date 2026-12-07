@@ -38,12 +38,13 @@ fn finds_mate_in_one_at_a_quiescence_leaf() {
 
 #[test]
 fn depth_six_search_tree_is_unchanged() {
-    // The CLI's deterministic depth-6 benchmark. Scratch-buffer reuse must not change the
-    // tree; this is also the invariant the roadmap names for search optimizations.
+    // The CLI's deterministic depth-6 benchmark. Pin-aware SEE changed the tree deliberately:
+    // the old score and move are unchanged, but the corrected exchange ordering searches 72
+    // fewer nodes. This is the invariant the roadmap names for search optimizations.
     let rules = rules::find("orthodox").unwrap();
     let mut pos = rules.start_position();
     let result = search::search(&mut pos, rules.as_ref(), Limits::depth(6));
-    assert_eq!(result.nodes, 34_515, "depth-6 node count changed");
+    assert_eq!(result.nodes, 34_443, "depth-6 node count changed");
     assert_eq!(result.score, 10);
     let best = result.best.map(|mv| {
         format!(

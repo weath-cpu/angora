@@ -49,7 +49,7 @@ would have to be rebuilt, not tuned, for any of these; Angora should handle all 
 | 2 | Alpha–beta with PVS, TT, quiescence, move ordering | **done** |
 | 3 | Perft suite for orthodox chess + make/unmake invariants | **done** |
 | 4 | Built-in variants: Orthodox, Capablanca, Petit (5×5), Cannons, Maharaja, Predator | **done** |
-| 5 | Evaluation & ordering: mobility, king safety, pawn structure, SEE (slider pins), hand-set weights | **done** |
+| 5 | Evaluation & ordering: mobility, king safety, pawn structure, SEE (pin-aware), hand-set weights | **done** |
 | 5 | Search strength: null move, LMR, aspiration windows; tuned thresholds reverted | **done** |
 | 6 | Strength harness: self-play + reference + timed matches, tactical suite, loss replay, elo estimate | **landed** |
 | 6 | Drops (shogi / crazyhouse) as first-class moves | **landed** |
@@ -223,13 +223,18 @@ Also landed:
 - **Static exchange evaluation** (`see::see`): the exchange is simulated on a scratch board,
   cheapest attacker first, over the shared atom attack test, so hoppers and any custom piece
   join exchanges correctly; x-ray attackers are discovered as pieces are removed and royal
-  pieces never join an exchange. It orders captures in the main search: captures that win
-  material rank above the killers, captures that lose material below them, expressed with an
-  ordered (category, score) key rather than fixed numeric bands, so any variant's piece values
-  keep the categories apart. The simulation terminates because every step removes a piece from
-  the scratch board (no depth cap needed), and the scratch board is never restored because it
-  is thrown away when `see` returns. Quiescence still uses the cheaper MVV-LVA score. Covered
-  by `tests/see.rs` (free capture, even trade, losing capture, x-ray attacker, quiet move).
+  pieces never join an exchange. A candidate recapture is accepted only when the board after
+  it leaves the mover's royals safe. That test runs on the scratch board through the same
+  attack traversal as move generation, so pins by sliders in any direction, hopper pins, and
+  screens uncovered by a capture are handled without a separate pin detector. It orders
+  captures in the main search: captures that win material rank above the killers, captures
+  that lose material below them, expressed with an ordered (category, score) key rather than
+  fixed numeric bands, so any variant's piece values keep the categories apart. The
+  simulation terminates because every step removes a piece from the scratch board (no depth
+  cap needed), and the scratch board is never restored because it is thrown away when `see`
+  returns. Quiescence still uses the cheaper MVV-LVA score. Covered by `tests/see.rs` (free
+  capture, even trade, losing capture, x-ray attacker, slider and discovered-hopper pins,
+  quiet move).
 - **Hot path and data cleanup**: legal moves are generated straight into the caller's buffer and
   compacted in place (one allocation instead of two), quiescence generates only legal tactics and
   filters them *before* the make/unmake legality test, check status is computed only at nodes
@@ -292,25 +297,15 @@ Also landed:
   reached before a cutoff. As in other engines, the prune accepts two risks: SEE cannot see
   a hop's screen or a mating net, so a sacrifice that wins that way is dropped, and a
   dropped move is missing from the node's bound.
-- **Legality-aware SEE (pins)**: in the exchange simulation a piece may only recapture if
-  it is not pinned to a royal. Walking both ways along each of the eight lines finds the
-  pattern `pinner - piece - royal`: the first piece toward a royal must be that royal, and
-  the first piece the other way must be an enemy slider whose ray reaches the royal through
-  the piece (its range must cover the whole distance). A pinned piece is skipped, because
-  leaving its pin line would expose its royal. Only a slider along one of the eight straight
-  lines can pin, which is every direction the built-in pieces slide along; an exotic custom
-  direction (a nightrider's `(1, 2)`) is not modelled, and a hop's capture depends on its
-  screen, so moving the screen can be safe or not. Both gaps only make the exchange score
-  optimistic: SEE orders and prunes moves, it never decides whether a move is legal. The test is lazy: only a candidate recapturer pays for it. Measured with an
-  interleaved A/B over 6 rounds in one binary (env switch, then removed): the depth-6 start
-  tree is 20 256 → 20 276 nodes (+0.1%) with the same score 17 and `e2e4`, and the fixed
-  1.5 s run reaches 1.5 plies deeper on average (mean 9.17 → 10.67, deeper in 5 of 6
-  rounds) at the same node rate, so the more accurate exchanges more than pay for the pin
-  test (about 6% fewer depth-6 nodes per second). Covered by `tests/see.rs` (a pinned rook
-  cannot recapture, while a knight on the pinner's square or a screened pinner leaves the
-  recapture legal). Note: perft(5) ran at 1.4–1.8 Mnps during this measurement (2.45–2.59
-  when the table above was taken), so only the interleaved comparison and the
-  deterministic node counts are comparable.
+- **Legality-aware SEE (pins)**: before a candidate recaptures, SEE makes that capture on
+  its scratch board and checks the mover's royals with `movegen::royal_attacked_on`, which
+  uses the same atom attack traversal as `is_attacked`. A recapture that exposes a royal to
+  a slider in any direction, a hopper, or a screen uncovered by the move is rejected; a
+  pinned piece that stays on its pin line is still legal. The test is lazy: only a candidate
+  recapturer pays for it. The earlier eight-line detector, its measurement and its gap for
+  hoppers/exotic sliders are superseded by item 7 in the review follow-ups. Covered by
+  `tests/see.rs` (slider pins, white and black discovered-hopper pins, and unpinned
+  counterparts).
 - **SEE square lists (tried, reverted twice)**: carrying the per-side lists into SEE's scratch
   board, so each recapture walks that side's pieces instead of scanning the board, was measured
   before quiescence called SEE (no change) and again with an interleaved A/B now that it does:
@@ -788,9 +783,9 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    stand-pat at a stalemate leaf: a side not in check with no legal move got the static score
    as if a pass were legal. The tactical generator now reports whether any legal move exists
    while it collects the tactics; a quiet move is tested only when there is no legal tactic,
-   so a leaf with no legal move returns 0. A quiet move by a non-royal, unpinned piece needs
-   no make/unmake; royal moves, pinned pieces, and variants with hoppers or exotic sliders
-   (which `see::is_pinned` does not model) fall back to the full test. Pinned by
+   so a leaf with no legal move returns 0. The original quiet-move shortcut used
+   `see::is_pinned`; item 7 removed that parallel pin model, and every quiet test now uses the
+   shared make / test / unmake rule. Pinned by
    `quiescence_scores_a_leaf_stalemate_as_a_draw` (`7k/5K2/6Q1/8/8/8/8/8 b`), which fails on
    the old path with `left: -940, right: 0`; root and move-generation coverage stays in
    `tests/search.rs::handles_stalemate` and `tests/search.rs::stalemate_has_no_legal_move`.
@@ -805,8 +800,8 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    take per-ply `Vec<Move>` and `Vec<(OrderKey, Move)>` buffers and return them on every
    exit, so no searched node allocates after the first descent. The quiescence key now uses
    `OrderKey`, so one ordered-buffer type serves all three paths. Pinned by
-   `tests/search.rs::depth_six_search_tree_is_unchanged`: 34 515 nodes, score 10, `e2e4`,
-   exactly the CLI benchmark. The node rate is neutral within noise in interleaved runs
+   `tests/search.rs::depth_six_search_tree_is_unchanged`: 34 515 nodes at the time (now
+   34 443 after item 7), score 10, `e2e4`, exactly the CLI benchmark. The node rate is neutral within noise in interleaved runs
    (depth 6: 400–412 before, 398–418 after; fixed 1.5 s: 568 320–577 536 before, 569 344–
    578 560 after, all depth 9, score 7, `d2d4`), so this is a structural cleanup rather than
    a measured speed win. Kept because the tree is unchanged and the per-node allocator
@@ -824,8 +819,9 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
 5. **SEE cost — done, kept.** `SeeScratch` owns a reusable square array and per-side
    board-ordered piece lists; the search reuses one scratch across all SEE calls, while
    public `see` creates one for a one-off caller. Attacker selection visits only the side's
-   pieces and keeps the old board-order tie-break, so SEE values are unchanged: a 3,334-line
-   dump over 98 capture-bearing positions and every legal move is byte-identical. Interleaved
+   pieces and keeps the old board-order tie-break, so before the pin-aware change in item 7
+   SEE values were unchanged: a 3,334-line dump over 98 capture-bearing positions and every
+   legal move is byte-identical. Interleaved
    A/B on this 2-core machine: 707 → 599 ns per SEE call (1.18×); fixed-depth searches
    (Kiwipete 53,060 nodes, position 4 42,289, start 34,515) 1.2–1.7% faster with identical
    nodes and best moves; the fixed 1.5 s search reaches 556,032 → 583,680 nodes (about +3–5%).
@@ -839,3 +835,14 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    best moves), and the full suite passes 107/107 in debug and release with a warning-free
    release build. All six review follow-ups are complete; the broader M5 strength section
    remains in progress.
+7. **Pin-aware SEE — done, kept.** The old `see::is_pinned` walked only eight straight lines
+   with one reciprocal-slider direction check, so hopper/discovered pins and a slider outside
+   those eight directions could be scored as free recaptures. `SeeScratch` now tests a
+   candidate recapture by making it on the scratch board and asking
+   `movegen::royal_attacked_on`, which is built on the same `atom_attacks` traversal as
+   `is_attacked`; there is no second pin model. The search passes `checks_apply`, so variants
+   without check rules do not filter on pins. The public `see` keeps its signature and
+   assumes checks. `tests/see.rs` adds white and black discovered-hopper pins that the old
+   detector scored +120 instead of +20. Search results: the depth-6 start tree changes
+   deliberately from 34,515 to 34,443 nodes with the same score (10) and move (`e2e4`);
+   no perft expectation changed. Kept.

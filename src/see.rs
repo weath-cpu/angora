@@ -1,20 +1,18 @@
 //! Static exchange evaluation.
 //!
 //! The exchange is simulated on a reusable scratch board, cheapest attacker first, so any
-//! piece any variant defines (hoppers included) works. Royal pieces never join an exchange, a
-//! recapture by a pinned piece is skipped (leaving its pin line would expose its own royal),
-//! and the simulation terminates on its own: every step removes one piece from the board.
+//! piece any variant defines (hoppers included) works. Royal pieces never join an exchange and
+//! the simulation terminates on its own: every step removes one piece from the board.
 //!
-//! Only an enemy slider along one of the eight straight lines (rank, file and both diagonals)
-//! can pin, which is every direction the built-in pieces slide along. A custom slider with an
-//! exotic direction (a nightrider's `(1, 2)`) is not modelled, which only makes the exchange
-//! score optimistic: SEE orders and prunes moves, it never decides whether a move is legal.
-//! A hop's capture depends on its screen, so moving the screen can be safe or not, and hops
-//! are deliberately not modelled as pinners either.
+//! A recapture is only considered when it would leave its own royals safe. That legality test
+//! runs on the scratch board through the same attack traversal move generation uses, so a pin
+//! by a slider in any direction, by a hopper, or by a screen that is uncovered when a piece
+//! moves is handled without a second pin detector. Pinned pieces are not blanket-excluded: a
+//! capture that stays on the pin line is still legal.
 
 use crate::board::{insert_square, remove_square, Geometry, Move, Piece, Position, Sq};
 use crate::movegen;
-use crate::piece::{AtomKind, Cap, Side};
+use crate::piece::{Cap, Side};
 use crate::variant::Variant;
 
 fn value(v: &Variant, piece: Piece) -> i32 {
@@ -24,18 +22,6 @@ fn value(v: &Variant, piece: Piece) -> i32 {
         v.pieces[piece.side as usize][piece.kind as usize].value
     }
 }
-
-/// The eight lines a pin can run along (rank, file and both diagonals).
-const LINE_DIRS: [(i8, i8); 8] = [
-    (1, 0),
-    (-1, 0),
-    (0, 1),
-    (0, -1),
-    (1, 1),
-    (1, -1),
-    (-1, 1),
-    (-1, -1),
-];
 
 /// Reusable buffers for one static exchange evaluation.
 ///
@@ -80,81 +66,49 @@ fn put(scratch: &mut SeeScratch, sq: Sq, piece: Piece) {
     insert_square(&mut scratch.pieces[piece.side as usize], sq);
 }
 
-/// The first occupied square strictly beyond `(x, y)` along `(dx, dy)`, and how many steps it
-/// is away.
-fn first_piece(
-    squares: &[Piece],
+/// Does a capture from `from` to `target` leave `side`'s royals safe? The scratch board is
+/// mutated for the capture and restored in place, so the test allocates nothing. It is the
+/// scratch-board counterpart of `movegen`'s make / test / unmake legality rule.
+fn capture_is_legal(
+    scratch: &mut SeeScratch,
     geom: Geometry,
-    x: u8,
-    y: u8,
-    dx: i8,
-    dy: i8,
-) -> Option<(Sq, i32)> {
-    let mut steps = 1i32;
-    loop {
-        let (tx, ty) = (x as i32 + dx as i32 * steps, y as i32 + dy as i32 * steps);
-        let sq = geom.sq_on(tx, ty)?;
-        if !squares[sq as usize].is_empty() {
-            return Some((sq, steps));
-        }
-        steps += 1;
+    v: &Variant,
+    from: Sq,
+    target: Sq,
+    side: Side,
+) -> bool {
+    let attacker = take(scratch, from);
+    let victim = take(scratch, target);
+    put(scratch, target, attacker);
+    let safe = !movegen::royal_attacked_on(&scratch.squares, geom, v, &scratch.pieces, side);
+    let landed = take(scratch, target);
+    debug_assert_eq!(landed, attacker);
+    put(scratch, from, attacker);
+    if !victim.is_empty() {
+        put(scratch, target, victim);
     }
-}
-
-/// Is the piece on `sq` pinned to a royal of its own side, so that capturing away from the
-/// pin line would expose that royal?
-///
-/// Walking both ways along each of the eight straight lines finds the pattern
-/// `pinner - piece - royal`: the first piece toward the royal must be that royal, and the
-/// first piece the other way must be an enemy slider whose ray reaches the royal through `sq`
-/// within its range.
-pub(crate) fn is_pinned(squares: &[Piece], geom: Geometry, v: &Variant, sq: Sq) -> bool {
-    let side = squares[sq as usize].side as usize;
-    let (x, y) = geom.xy(sq);
-    LINE_DIRS.iter().any(|&(dx, dy)| {
-        let Some((royal, toward)) = first_piece(squares, geom, x, y, dx, dy) else {
-            return false;
-        };
-        let royal_piece = squares[royal as usize];
-        if royal_piece.side as usize != side || !v.pieces[side][royal_piece.kind as usize].royal {
-            return false;
-        }
-        let Some((pinner, away)) = first_piece(squares, geom, x, y, -dx, -dy) else {
-            return false;
-        };
-        let pinner_piece = squares[pinner as usize];
-        if pinner_piece.side as usize == side {
-            return false;
-        }
-        let distance = away + toward;
-        v.pieces[pinner_piece.side as usize][pinner_piece.kind as usize]
-            .atoms
-            .iter()
-            .any(|atom| {
-                atom.cap != Cap::Not
-                    && atom.kind == AtomKind::Slide
-                    && atom.dx == dx
-                    && atom.dy == dy
-                    && (atom.range == 0 || distance <= atom.range as i32)
-            })
-    })
+    safe
 }
 
 /// The least valuable non-royal piece of `side` that can legally capture on `target`.
 ///
 /// The side's piece list is board-ordered and only its own pieces are visited, replacing the
 /// old scan of every square on the board. Strict `<` keeps the first (lowest-square) piece on
-/// a value tie, exactly as the scan did.
+/// a value tie, exactly as the scan did. A capturing piece must still leave its royals safe;
+/// that is the only pin/legality rule, taken from the shared attack traversal.
 fn least_attacker(
-    scratch: &SeeScratch,
+    scratch: &mut SeeScratch,
     geom: Geometry,
     v: &Variant,
     target: Sq,
     side: Side,
+    checks_apply: bool,
 ) -> Option<Sq> {
     let s = side.idx();
     let mut best: Option<(i32, Sq)> = None;
-    for &sq in &scratch.pieces[s] {
+    // The candidate test restores the scratch board exactly, so these indices stay valid.
+    for i in 0..scratch.pieces[s].len() {
+        let sq = scratch.pieces[s][i];
         if sq == target {
             continue;
         }
@@ -172,9 +126,7 @@ fn least_attacker(
         if !attacks {
             continue;
         }
-        // A pinned piece can only move along its pin line (the squares between its pinner
-        // and its royal are empty), so it cannot capture here.
-        if is_pinned(&scratch.squares, geom, v, sq) {
+        if checks_apply && !capture_is_legal(scratch, geom, v, sq, target, side) {
             continue;
         }
         if best.is_none_or(|(best_value, _)| spec.value < best_value) {
@@ -194,8 +146,9 @@ fn recapture_value(
     v: &Variant,
     target: Sq,
     side: Side,
+    checks_apply: bool,
 ) -> i32 {
-    let Some(from) = least_attacker(scratch, geom, v, target, side) else {
+    let Some(from) = least_attacker(scratch, geom, v, target, side, checks_apply) else {
         return 0;
     };
     let captured = scratch.squares[target as usize];
@@ -208,7 +161,7 @@ fn recapture_value(
     debug_assert_eq!(_captured_again, captured);
     put(scratch, target, attacker);
 
-    let reply = recapture_value(scratch, geom, v, target, side.flip());
+    let reply = recapture_value(scratch, geom, v, target, side.flip(), checks_apply);
     (captured_value - reply).max(0)
 }
 
@@ -219,15 +172,18 @@ fn recapture_value(
 /// so the caller's position is never touched.
 pub fn see(pos: &Position, v: &Variant, mv: Move) -> i32 {
     let mut scratch = SeeScratch::default();
-    see_with_scratch(pos, v, mv, &mut scratch)
+    see_with_scratch(pos, v, mv, &mut scratch, true)
 }
 
 /// [`see`] using caller-owned scratch buffers, so a search can reuse one across moves.
+/// `checks_apply` is the rule layer's answer: variants without check rule never treat a
+/// pinned piece as unable to move.
 pub(crate) fn see_with_scratch(
     pos: &Position,
     v: &Variant,
     mv: Move,
     scratch: &mut SeeScratch,
+    checks_apply: bool,
 ) -> i32 {
     if mv.is_drop() || mv.is_castle() {
         return 0;
@@ -268,5 +224,5 @@ pub(crate) fn see_with_scratch(
     } else {
         value(v, victim)
     };
-    gain - recapture_value(scratch, pos.geom, v, mv.to(), side.flip())
+    gain - recapture_value(scratch, pos.geom, v, mv.to(), side.flip(), checks_apply)
 }

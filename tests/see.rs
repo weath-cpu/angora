@@ -2,7 +2,11 @@ use angora::rules;
 use angora::see::see;
 
 fn exchange(fen: &str, from: &str, to: &str) -> i32 {
-    let rules = rules::find("orthodox").unwrap();
+    exchange_in("orthodox", fen, from, to)
+}
+
+fn exchange_in(variant: &str, fen: &str, from: &str, to: &str) -> i32 {
+    let rules = rules::find(variant).unwrap();
     let mut pos = rules.position(fen).expect("valid FEN");
     let mut legal = Vec::new();
     angora::movegen::generate_legal_into(&mut pos, rules.as_ref(), &mut legal);
@@ -96,6 +100,40 @@ fn quiet_moves_have_no_exchange_value() {
         .find(|mv| mv.from() == e2 && mv.to() == e4)
         .expect("e2e4 is legal");
     assert_eq!(see(&pos, rules.variant(), mv), 0);
+}
+
+#[test]
+fn discovered_hopper_pin_does_not_recapture() {
+    // Cannons. White plays Bxf3, taking a cannon. Black's g4 pawn recaptures the bishop,
+    // and the white rook on e3 would recapture the pawn on f3, except that leaving the
+    // e-file makes the e2 pawn the cannon's screen and exposes the e1 king to the cannon
+    // on e8. The old eight-line slider pin detector missed the hopper, counted the rook,
+    // and scored the exchange +120; without that illegal recapture it is 350 - 330 = 20.
+    assert_eq!(
+        exchange_in(
+            "cannons",
+            "k3c3/8/8/8/6p1/4Rc2/4P1B1/4K3 w - - 0 1",
+            "g2",
+            "f3"
+        ),
+        20
+    );
+}
+
+#[test]
+fn discovered_hopper_pin_works_for_black_too() {
+    // The colour mirror of the test above: ...Bxc6, bxc6, and the black rook on d6 may not
+    // leave the d-file because the white cannon on d1 would then check the d8 king through
+    // the d7 pawn. 350 - 330 = 20, not +120.
+    assert_eq!(
+        exchange_in(
+            "cannons",
+            "3k4/1b1p4/2Cr4/1P6/8/8/8/3C3K b - - 0 1",
+            "b7",
+            "c6"
+        ),
+        20
+    );
 }
 
 #[test]

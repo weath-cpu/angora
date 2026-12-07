@@ -333,7 +333,13 @@ impl<'a> Searcher<'a> {
                 score: victim * 16 - attacker,
             };
         }
-        let score = crate::see::see_with_scratch(self.pos, self.v, mv, &mut self.see_scratch);
+        let score = crate::see::see_with_scratch(
+            self.pos,
+            self.v,
+            mv,
+            &mut self.see_scratch,
+            self.rules.checks_apply(),
+        );
         OrderKey {
             category: if score >= 0 { 1 } else { 0 },
             score,
@@ -365,7 +371,13 @@ impl<'a> Searcher<'a> {
         if !target.is_empty() || mv.is_en_passant() {
             // SEE ordering: a capture that wins material goes before the killers, a capture
             // that loses material goes after them.
-            let score = crate::see::see_with_scratch(self.pos, self.v, mv, &mut self.see_scratch);
+            let score = crate::see::see_with_scratch(
+                self.pos,
+                self.v,
+                mv,
+                &mut self.see_scratch,
+                self.rules.checks_apply(),
+            );
             let category = if score >= 0 {
                 CATEGORY_GOOD_CAPTURE
             } else {
