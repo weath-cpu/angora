@@ -12,7 +12,7 @@ things to do:
 |-----:|---------------|
 |highest| work on the project |
 |second| elo against an external engine (UCI; measured vs Stockfish) |
-|next| PGN/SAN interoperability |
+|next| file-defined castling |
 
 ## why use us above other engines
 uh you don't. maybe, idk what's your use case, maybe use fairy stockfish. idk, until the project is finished.
@@ -43,6 +43,8 @@ cargo run --release -- tactics --depth 6        # known tactical/checkmate suite
 cargo run --release -- tactics --replay games.txt --reference stockfish  # lost games, point of loss
 # add --ref-movetime MS to set the replay reference's clock (default 100 ms).
 # saved records name the variant they were played under; records without one replay as orthodox.
+cargo run --release -- pgn orthodox game.pgn              # replay and print canonical PGN
+cargo run --release -- pgn orthodox game.pgn --out new.pgn # write it back out
 cargo run --release -- uci             # speak UCI on stdin/stdout
 ```
 
@@ -80,12 +82,24 @@ betza = "BN"
 value = 750
 ```
 
-Use it in the single-variant commands (`fen`, `perft`, `divide`, `play`, `move`, and `uci`):
+Use it in the single-variant commands (`fen`, `perft`, `divide`, `play`, `move`, `pgn`, and
+`uci`):
 
 ```sh
 cargo run --release -- perft --variant-file archbishop.toml 2
 cargo run --release -- play --variant-file archbishop.toml
 ```
+
+## PGN
+
+`angora pgn <variant> <file> [--out FILE]` replays every game in a PGN file against the
+engine's board and writes canonical PGN. Reading and writing share the same SAN
+implementation, so disambiguation, captures, promotions, castling, en passant and
+check/mate suffixes round-trip. Comments, variations and move numbers are accepted on
+input. `--variant-file FILE` works here too.
+
+Drops use the variant extension `Q@e4`; state-change moves have no standard SAN form and
+are rejected rather than guessed.
 
 ## WebAssembly
 

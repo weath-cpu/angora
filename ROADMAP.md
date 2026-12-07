@@ -53,10 +53,10 @@ would have to be rebuilt, not tuned, for any of these; Angora should handle all 
 | 5 | Search strength: null move, LMR, aspiration windows; tuned thresholds reverted | **done** |
 | 6 | Strength harness: self-play + reference + timed matches, tactical suite, loss replay, elo estimate | **landed** |
 | 6 | Drops (shogi / crazyhouse) as first-class moves | **landed** |
-| 6 | JSON / TOML variant loader so new variants need no Rust | next |
-| 7 | Single-thread WASM build + JS glue (`wasm-bindgen`) | later |
+| 6 | JSON / TOML variant loader so new variants need no Rust | **landed** |
+| 7 | Single-thread WASM build + JS glue (`wasm-bindgen`) | **done** |
 | 7 | UCI adapter (server + foreign-engine matches), elo vs Stockfish measured | **landed** |
-| 7 | PGN/SAN support | later |
+| 7 | PGN/SAN support | **landed** |
 
 ## Milestones in detail
 
@@ -439,7 +439,7 @@ Landed:
   `tactics --replay FILE [--reference CMD [--ref-movetime MS]]` replays each lost game,
   printing every move and the first engine move where the reference disagrees (the point
   of loss); the reference defaults to 100 ms per move. A saved move must be legal, so a
-  bad record fails loudly. PGN/SAN remains later.
+  bad record fails loudly. PGN/SAN is available through `angora pgn` (see M7).
 - **Self-play and reference matches** (`angora match`): one game loop over the rules'
   outcome (mate, repetition, the halfmove rule) with a player per side — the engine at the
   match depth (or `--movetime MS` per move), the reference as the same search at a shallower
@@ -466,16 +466,15 @@ Landed:
 Landed:
 - **Variant files** (`src/variant_file.rs`): a dependency-free TOML subset defines the
   board, one mirrored piece list, the start FEN, and the pawn/drop/promotion/halfmove
-  options. `angora fen`, `perft`, `divide`, `play`, `move` and `uci` accept
+  options. `angora fen`, `perft`, `divide`, `play`, `move`, `pgn` and `uci` accept
   `--variant-file FILE` in place of a built-in name. Tests cover parsing, duplicate symbols,
   unknown keys, bad Betza, missing start FENs, promotion defaults, and the CLI path. The
   format is data-only: file-defined castling is still a Rust `CastlingSpec`, and a start FEN
   with castling rights is rejected with a clear error.
 
 Still to do:
-- File-defined castling geometry for variant files.
-- `angora play --variant-file foo.toml` is covered; the remaining M6 work is PGN/SAN, which
-  is listed in M7.
+- File-defined castling geometry for variant files. `angora play --variant-file foo.toml`
+  and PGN replay/export are already covered.
 
 ### M7 — Packaging (in progress)
 
@@ -520,12 +519,17 @@ Landed:
   still chooses weak moves with a clock-seeded PRNG, so this removes time sampling but not
   the opponent's inherent move randomness. Covered by `tests/uci.rs` (an option must reach
   the engine before `isready`, and a node limit must reach `go`).
+- **PGN/SAN** (`src/pgn.rs`): `angora pgn <variant> <file> [--out FILE]` replays every
+  game against a fresh board and writes canonical PGN. One SAN formatter/parser covers
+  disambiguation, captures, promotions, castling, en passant and check/mate suffixes;
+  comments, nested variations, move numbers and `SetUp`/`FEN` are read. Illegal or
+  ambiguous SAN fails with the position and move named. Covered by `src/pgn.rs` unit
+  tests and `tests/pgn.rs`, including a CLI round-trip and an illegal-file rejection.
 
 Later:
 
 - `wasm32-unknown-unknown` build, `--no-default-features`, single-threaded search only.
 - Tiny JS worker wrapper; keep the API surface `search(fen, variant, limits)`.
-- PGN/SAN support so orthodox games interoperate with existing tools.
 
 ## Known gaps (deliberately not there yet)
 
@@ -571,8 +575,8 @@ Later:
   Re-running it gave 1600 within noise (0.16) but 1320 at 0.72–0.80 over two fresh
   32-game samples, so the 1320 row is stale and about 1375 is not the current level;
   self-play is 50% by construction.
-- No SAN/PGN; the UCI adapter covers orthodox coordinate moves, and the CLI otherwise
-  speaks coordinate moves only, which keeps variant freedom.
+- PGN uses standard SAN for ordinary moves. Drops are written as the variant extension
+  `Q@e4`; state changes have no standard SAN form. File-defined castling is still Rust-only.
 
 ## Measured on this machine (release build)
 

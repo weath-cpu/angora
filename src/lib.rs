@@ -8,6 +8,7 @@ pub mod eval;
 pub mod matches;
 pub mod movegen;
 pub mod perft;
+pub mod pgn;
 pub mod piece;
 pub mod predator;
 pub mod remorse;

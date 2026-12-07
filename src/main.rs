@@ -23,6 +23,7 @@ fn main() {
         Some("divide") => cmd_divide(&args[1..]),
         Some("play") => cmd_play(&args[1..]),
         Some("move") => cmd_move(&args[1..]),
+        Some("pgn") => cmd_pgn(&args[1..]),
         Some("uci") => cmd_uci(&args[1..]),
         Some("tactics") => cmd_tactics(&args[1..]),
         Some("bench") => cmd_bench(),
@@ -44,8 +45,9 @@ fn usage() {
     println!("  angora divide <variant> <depth> [fen]");
     println!("  angora play <variant> [depth] [fen]");
     println!("  angora move <variant> <fen> <moves...>   apply moves and print the result");
+    println!("  angora pgn <variant> <file> [--out FILE]  replay and rewrite canonical PGN");
     println!(
-        "  replace <variant> with --variant-file FILE in fen, perft, divide, play, move and uci"
+        "  replace <variant> with --variant-file FILE in fen, perft, divide, play, move, pgn and uci"
     );
     println!("  angora bench                    perft suite + search benchmark");
     println!("  angora uci [variant]           speak UCI on stdin/stdout");
@@ -177,30 +179,40 @@ fn cmd_move(args: &[String]) -> Result<(), String> {
 }
 
 fn move_string(pos: &Position, rules: &dyn GameRules, mv: Move) -> String {
-    let mut out = if mv.is_drop() {
-        format!(
-            "{}@{}",
-            rules
-                .variant()
-                .piece(pos.turn, mv.aux())
-                .sym
-                .to_ascii_uppercase(),
-            pos.geom.algebraic(mv.to())
-        )
-    } else {
-        format!(
-            "{}{}",
-            pos.geom.algebraic(mv.from()),
-            pos.geom.algebraic(mv.to())
-        )
-    };
-    if mv.is_promotion() {
-        out.push(rules.variant().piece(pos.turn, mv.promo()).sym);
-    }
+    let mut out = angora::uci::move_text(pos, rules.variant(), mv);
     if mv.is_en_passant() {
         out.push_str("(ep)");
     }
     out
+}
+
+fn cmd_pgn(args: &[String]) -> Result<(), String> {
+    let (rules, used) = rules_from_args(args)?;
+    let input = args.get(used).ok_or("pgn needs a PGN file")?;
+    let mut output = None;
+    let mut i = used + 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                output = Some(args.get(i + 1).ok_or("--out needs a file")?.clone());
+                i += 2;
+            }
+            other => return Err(format!("unknown pgn argument {other:?}")),
+        }
+    }
+    let games = angora::pgn::read(input, rules.as_ref())?;
+    if games.is_empty() {
+        return Err(format!("no PGN games found in {input:?}"));
+    }
+    let text = angora::pgn::write(&games, rules.as_ref())?;
+    match output {
+        Some(path) => {
+            std::fs::write(&path, text).map_err(|e| format!("cannot write PGN {path:?}: {e}"))?;
+            eprintln!("pgn: {} game(s) written to {path}", games.len());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
 }
 
 fn cmd_play(args: &[String]) -> Result<(), String> {

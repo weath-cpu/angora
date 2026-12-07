@@ -13,11 +13,15 @@ they are not reopened.
    cover the grammar, validation failures, promotion defaults, drop/halfmove options, and
    the CLI path. File-defined castling is intentionally still a Rust-only `CastlingSpec`;
    a start FEN containing castling rights is rejected with a clear error.
-2. **PGN/SAN** — import/export orthodox games with existing chess tools. The coordinate and
-   UCI paths already work; this is interoperability, not engine correctness.
-3. **File-defined castling** — let a variant file declare king/rook origins and destinations
-   instead of requiring a Rust `CastlingSpec`. Lower impact than PGN because the loader is
-   useful without castling and the built-in variants keep their Rust definitions.
+2. **PGN/SAN** — **done in this pass**. `src/pgn.rs` provides one SAN formatter/parser and a
+   PGN reader/writer. `angora pgn <variant> <file> [--out FILE]` replays a real file against
+   the board and writes canonical PGN; tests cover disambiguation, captures, promotions,
+   castling, en passant, check/mate, comments, variations, illegal/ambiguous rejection, and
+   a CLI round-trip. Drops use `Q@e4`; state-change moves have no standard SAN.
+3. **File-defined castling** — the top open item. Let a variant file declare king/rook
+   origins and destinations instead of requiring a Rust `CastlingSpec`. Lower impact than
+   PGN because the loader is useful without castling and the built-in variants keep their
+   Rust definitions.
 4. **SEE pin modelling** — the static exchange evaluator only sees a slider pin on one of the
    eight straight lines and does not model a hop's screen, so some losing captures are scored
    optimistically. This is a search-correctness improvement with a measurable tactical effect.
@@ -31,6 +35,8 @@ they are not reopened.
 
 - **Custom variant files** — `src/variant_file.rs` plus `--variant-file` support in the
   single-variant CLI commands; `PLAN.md` item 1 is complete for the documented scope.
+- **PGN/SAN** — `src/pgn.rs`, the `angora pgn` replay/export command, and `tests/pgn.rs`;
+  `PLAN.md` item 2 is complete.
 - **WASM wrapper, C ABI, demo, consumer test** — `06313d9` added `loadAngora`, repeated
   `search`, explicit `dispose`/`angora_clear`, the browser demo, the Node consumer test, and
   the wasm32 build. The wrapper no longer exposes a wall-clock field it cannot measure.
