@@ -603,8 +603,8 @@ impl Position {
         h
     }
 
-    /// Parse a FEN for this variant. Castling is written as `KQkq` (white/black rights in
-    /// variant order), `-` for none.
+    /// Parse a FEN for this variant. Castling is written as `KQkq` (kingside/queenside by
+    /// the rook side), Shredder-FEN rook-file letters, or `-` for none.
     pub fn from_fen(fen: &str, v: &Variant) -> Result<Position, String> {
         let geom = Geometry::new(v.width, v.height)?;
         let mut pos = Position::empty(geom);
@@ -674,16 +674,53 @@ impl Position {
         let castle_field = fields.next().unwrap_or("-");
         if castle_field != "-" {
             for ch in castle_field.chars() {
-                let (side, ordinal) = match ch {
-                    'K' => (Side::White, 0),
-                    'Q' => (Side::White, 1),
-                    'k' => (Side::Black, 0),
-                    'q' => (Side::Black, 1),
+                let (side, long) = match ch {
+                    'K' => (Some(Side::White), Some(false)),
+                    'Q' => (Some(Side::White), Some(true)),
+                    'k' => (Some(Side::Black), Some(false)),
+                    'q' => (Some(Side::Black), Some(true)),
+                    // Shredder-FEN spells castling with the rook's file. It is useful for
+                    // Chess960 start positions where the K/Q letters are ambiguous to a
+                    // human, and is accepted alongside the ordinary form.
+                    other if other.is_ascii_alphabetic() => {
+                        let side = if other.is_ascii_uppercase() {
+                            Side::White
+                        } else {
+                            Side::Black
+                        };
+                        let file = other.to_ascii_lowercase() as u8 - b'a';
+                        let idx = v
+                            .castlings
+                            .iter()
+                            .enumerate()
+                            .find(|(_, spec)| spec.side == side && spec.rook_from % v.width == file)
+                            .map(|(idx, _)| idx)
+                            .ok_or_else(|| {
+                                format!(
+                                    "variant {:?} has no castling rook on file {:?}",
+                                    v.name,
+                                    other.to_ascii_lowercase()
+                                )
+                            })?;
+                        pos.castling[side.idx()] |= 1u64 << idx;
+                        continue;
+                    }
                     other => return Err(format!("unsupported castling flag {other:?}")),
                 };
-                let idx = v.castling_index(side, ordinal).ok_or_else(|| {
-                    format!("variant {:?} has no castling {ordinal} for {side}", v.name)
-                })?;
+                let (side, long) = (side.unwrap(), long.unwrap());
+                let idx = v
+                    .castlings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, spec)| spec.side == side && spec.is_queenside(&geom) == long)
+                    .map(|(idx, _)| idx)
+                    .ok_or_else(|| {
+                        format!(
+                            "variant {:?} has no {} castling for {side}",
+                            v.name,
+                            if long { "queenside" } else { "kingside" }
+                        )
+                    })?;
                 pos.castling[side.idx()] |= 1u64 << idx;
             }
         }
@@ -798,23 +835,22 @@ impl Position {
 
         let mut castle = String::new();
         for side in [Side::White, Side::Black] {
-            let mut ordinal = 0usize;
-            for (idx, spec) in v.castlings.iter().enumerate() {
-                if spec.side != side {
+            for long in [false, true] {
+                let Some((idx, _)) =
+                    v.castlings.iter().enumerate().find(|(_, spec)| {
+                        spec.side == side && spec.is_queenside(&self.geom) == long
+                    })
+                else {
                     continue;
-                }
+                };
                 if self.castling[side.idx()] & (1u64 << idx) != 0 {
-                    let ch = match (side, ordinal) {
-                        (Side::White, 0) => 'K',
-                        (Side::White, 1) => 'Q',
-                        (Side::White, _) => 'X',
-                        (Side::Black, 0) => 'k',
-                        (Side::Black, 1) => 'q',
-                        (Side::Black, _) => 'x',
-                    };
-                    castle.push(ch);
+                    castle.push(match (side, long) {
+                        (Side::White, false) => 'K',
+                        (Side::White, true) => 'Q',
+                        (Side::Black, false) => 'k',
+                        (Side::Black, true) => 'q',
+                    });
                 }
-                ordinal += 1;
             }
         }
         if castle.is_empty() {
@@ -961,7 +997,13 @@ impl Position {
         };
 
         let mut captured_sq = to;
-        let mut captured = self.square(to);
+        // A castle never captures: its destination may be the king's own origin when the
+        // king already stands on its castling square, or the rook's origin in some layouts.
+        let mut captured = if mv.is_castle() {
+            Piece::EMPTY
+        } else {
+            self.square(to)
+        };
         if mv.is_en_passant() {
             let dir: i32 = if side == Side::White { 1 } else { -1 };
             let (tx, ty) = self.geom.xy(to);

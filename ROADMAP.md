@@ -468,13 +468,15 @@ Landed:
   board, one mirrored piece list, the start FEN, and the pawn/drop/promotion/halfmove
   options. `angora fen`, `perft`, `divide`, `play`, `move`, `pgn` and `uci` accept
   `--variant-file FILE` in place of a built-in name. Tests cover parsing, duplicate symbols,
-  unknown keys, bad Betza, missing start FENs, promotion defaults, and the CLI path. The
-  format is data-only: file-defined castling is still a Rust `CastlingSpec`, and a start FEN
-  with castling rights is rejected with a clear error.
+  unknown keys, bad Betza, missing start FENs, promotion defaults, and the CLI path.
+- **File-defined castling** (`[castling.NAME]`): a file names each castle's side and
+  king/rook origins and destinations. Start FEN rights accept `KQkq` or Shredder rook-file
+  letters; generation, make/unmake, SAN/PGN (including Chess960 king-right/rook-left
+  layouts), coordinate printing/parsing, perft and the CLI all use the declared geometry.
+  Tests cover the legal moves, attacked and missing-piece rejection, SAN/PGN and CLI
+  round-trips, and perft.
 
-Still to do:
-- File-defined castling geometry for variant files. `angora play --variant-file foo.toml`
-  and PGN replay/export are already covered.
+No remaining data-only variant-file item.
 
 ### M7 — Packaging (in progress)
 
@@ -539,9 +541,10 @@ Later:
   drop variants that actually contain promoted pieces; non-drop FENs remain byte-identical.
   A foreign tool that does not know the field will ignore or reject the extra field, so it
   cannot round-trip promoted identity (the board itself is otherwise legal).
-- Variant files cover pieces, board size, start FEN, pawn/drop/promotion/halfmove options.
-  File-defined castling still needs a `CastlingSpec` in Rust; the loader rejects a start FEN
-  with castling rights rather than pretending the rights exist.
+- Variant files cover pieces, board size, start FEN, pawn/drop/promotion/halfmove options,
+  and castling geometry. Each castling origin still needs the royal king and a non-royal
+  rook-side piece in the start FEN; a rights flag without matching rules fails at load time
+  rather than silently dropping the castle.
 - Mobility, king safety and pawn structure are the positional terms; the weights are
   hand-set constants. An SPSA tuner was tried and removed: at fixed depth its best
   training candidate scored 0.69 and at fixed time 0.81, but held-out validation scored
@@ -576,7 +579,8 @@ Later:
   32-game samples, so the 1320 row is stale and about 1375 is not the current level;
   self-play is 50% by construction.
 - PGN uses standard SAN for ordinary moves. Drops are written as the variant extension
-  `Q@e4`; state changes have no standard SAN form. File-defined castling is still Rust-only.
+  `Q@e4`; state changes have no standard SAN form. Castling SAN follows the rook side, so
+  Chess960 king-right/rook-left layouts still write `O-O-O` correctly.
 
 ## Measured on this machine (release build)
 

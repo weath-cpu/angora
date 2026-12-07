@@ -1,8 +1,8 @@
 //! Load a variant from a small, dependency-free TOML subset.
 //!
-//! The format is deliberately narrow: a board, one mirrored piece list, a start FEN, and
-//! ordinary pawn/drop/promotion options. A file is data only; rule hooks that need Rust stay
-//! in [`crate::rules`].
+//! The format is deliberately narrow: a board, one mirrored piece list, a start FEN, ordinary
+//! pawn/drop/promotion options, and explicit castling geometry. A file is data only; rule hooks
+//! that need Rust stay in [`crate::rules`].
 //!
 //! ```toml
 //! [variant]
@@ -17,6 +17,13 @@
 //! double_push = false
 //! en_passant = false
 //! promotions = "ra"
+//!
+//! [castling.kingside]
+//! side = "white"
+//! king_from = "e1"
+//! king_to = "g1"
+//! rook_from = "h1"
+//! rook_to = "f1"
 //!
 //! [pieces.king]
 //! symbol = "k"
@@ -36,10 +43,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use crate::board::Geometry;
+use crate::board::{Geometry, Sq};
 use crate::piece::{parse_atoms, PieceSpec, Side};
 use crate::rules::{GameRules, StandardRules};
-use crate::variant::{mirrored, Variant};
+use crate::variant::{mirrored, CastlingSpec, Variant};
 
 /// Load a variant file and return its rules.
 pub fn load(path: &str) -> Result<Box<dyn GameRules>, String> {
@@ -69,6 +76,8 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
     let mut max_halfmoves = None;
     let mut pieces: Vec<PieceBuilder> = Vec::new();
     let mut piece_names = BTreeSet::new();
+    let mut castlings: Vec<CastlingBuilder> = Vec::new();
+    let mut castling_names = BTreeSet::new();
 
     for (index, raw) in text.lines().enumerate() {
         let line_number = index + 1;
@@ -95,6 +104,19 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
                     });
                     Section::Piece(pieces.len() - 1)
                 }
+                SectionName::Castling(name) => {
+                    let key = name.to_ascii_lowercase();
+                    if !castling_names.insert(key) {
+                        return Err(format!(
+                            "line {line_number}: duplicate castling name {name:?}"
+                        ));
+                    }
+                    castlings.push(CastlingBuilder {
+                        name: name.to_string(),
+                        ..CastlingBuilder::default()
+                    });
+                    Section::Castling(castlings.len() - 1)
+                }
             };
             let section_key = match section {
                 Section::Variant => "variant".to_string(),
@@ -102,6 +124,9 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
                 Section::Rules => "rules".to_string(),
                 Section::Piece(index) => {
                     format!("pieces.{}", pieces[index].name.to_ascii_lowercase())
+                }
+                Section::Castling(index) => {
+                    format!("castling.{}", castlings[index].name.to_ascii_lowercase())
                 }
             };
             if !seen_sections.insert(section_key.clone()) {
@@ -154,6 +179,32 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
                     return Err(format!("line {line_number}: unknown [rules] key {key:?}"));
                 }
             },
+            Section::Castling(castling_index) => {
+                let castling = &mut castlings[castling_index];
+                match key {
+                    "side" => {
+                        let text = value.text(key, line_number)?;
+                        castling.side = Some(match text.to_ascii_lowercase().as_str() {
+                            "white" => Side::White,
+                            "black" => Side::Black,
+                            _ => {
+                                return Err(format!(
+                                "line {line_number}: castling side must be \"white\" or \"black\""
+                            ))
+                            }
+                        });
+                    }
+                    "king_from" => castling.king_from = Some(value.text(key, line_number)?),
+                    "king_to" => castling.king_to = Some(value.text(key, line_number)?),
+                    "rook_from" => castling.rook_from = Some(value.text(key, line_number)?),
+                    "rook_to" => castling.rook_to = Some(value.text(key, line_number)?),
+                    _ => {
+                        return Err(format!(
+                            "line {line_number}: unknown [castling.*] key {key:?}"
+                        ))
+                    }
+                }
+            }
             Section::Piece(piece_index) => {
                 let piece = &mut pieces[piece_index];
                 match key {
@@ -189,7 +240,7 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
 
     let width = width.ok_or("[board] width is required")?;
     let height = height.ok_or("[board] height is required")?;
-    Geometry::new(width, height)?;
+    let geom = Geometry::new(width, height)?;
     if width > 26 {
         return Err(format!(
             "board width {width} exceeds the 26 files that algebraic coordinates can name"
@@ -263,6 +314,46 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
         variant = variant.with_drops();
     }
 
+    let mut seen_castling_direction = [[false; 2]; 2];
+    for castling in castlings {
+        let side = castling
+            .side
+            .ok_or_else(|| format!("castling {:?}: side is required", castling.name))?;
+        let square = |key: &str, value: Option<String>| -> Result<Sq, String> {
+            let text =
+                value.ok_or_else(|| format!("castling {:?}: {key} is required", castling.name))?;
+            geom.parse_sq(&text).ok_or_else(|| {
+                format!(
+                    "castling {:?}: {key} {text:?} is not a square on the {}x{} board",
+                    castling.name, width, height
+                )
+            })
+        };
+        let spec = CastlingSpec::new(
+            side,
+            geom,
+            square("king_from", castling.king_from)?,
+            square("king_to", castling.king_to)?,
+            square("rook_from", castling.rook_from)?,
+            square("rook_to", castling.rook_to)?,
+        )
+        .map_err(|e| format!("castling {:?}: {e}", castling.name))?;
+        let direction = spec.is_queenside(&geom) as usize;
+        if seen_castling_direction[side.idx()][direction] {
+            return Err(format!(
+                "castling {:?}: {side} already has a {} castling",
+                castling.name,
+                if direction == 1 {
+                    "queenside"
+                } else {
+                    "kingside"
+                }
+            ));
+        }
+        seen_castling_direction[side.idx()][direction] = true;
+        variant = variant.with_castling(spec);
+    }
+
     let promo_syms = match promotions {
         Some(text) => {
             let mut out = Vec::new();
@@ -297,9 +388,36 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
     };
 
     let rules = StandardRules::new(variant, &start_fen, promo_syms);
-    rules
+    let start = rules
         .position(&start_fen)
         .map_err(|e| format!("invalid start_fen {start_fen:?}: {e}"))?;
+    for spec in &rules.variant().castlings {
+        let king = start.square(spec.king_from);
+        if king.is_empty()
+            || king.side() != spec.side
+            || !rules.variant().piece(spec.side, king.kind).royal
+        {
+            return Err(format!(
+                "castling rule for {} to {}: start FEN needs a {} king on {}",
+                start.geom.algebraic(spec.king_from),
+                start.geom.algebraic(spec.king_to),
+                spec.side,
+                start.geom.algebraic(spec.king_from)
+            ));
+        }
+        let rook = start.square(spec.rook_from);
+        if rook.is_empty()
+            || rook.side() != spec.side
+            || rules.variant().piece(spec.side, rook.kind).royal
+        {
+            return Err(format!(
+                "castling rook for {}: start FEN needs a non-royal {} piece on {}",
+                start.geom.algebraic(spec.king_from),
+                spec.side,
+                start.geom.algebraic(spec.rook_from)
+            ));
+        }
+    }
     if let Some(max) = max_halfmoves {
         Ok(Box::new(rules.with_max_halfmoves(max)))
     } else {
@@ -313,6 +431,7 @@ enum Section {
     Board,
     Rules,
     Piece(usize),
+    Castling(usize),
 }
 
 enum SectionName<'a> {
@@ -320,6 +439,7 @@ enum SectionName<'a> {
     Board,
     Rules,
     Piece(&'a str),
+    Castling(&'a str),
 }
 
 fn parse_section(text: &str, line: usize) -> Result<SectionName<'_>, String> {
@@ -329,13 +449,19 @@ fn parse_section(text: &str, line: usize) -> Result<SectionName<'_>, String> {
         "board" => Ok(SectionName::Board),
         "rules" => Ok(SectionName::Rules),
         _ => {
-            let name = text
-                .strip_prefix("pieces.")
-                .ok_or_else(|| format!("line {line}: unsupported section [{text}]"))?;
-            if name.is_empty() || name.contains('.') {
-                return Err(format!("line {line}: invalid piece section [{text}]"));
+            if let Some(name) = text.strip_prefix("pieces.") {
+                if name.is_empty() || name.contains('.') {
+                    return Err(format!("line {line}: invalid piece section [{text}]"));
+                }
+                return Ok(SectionName::Piece(name));
             }
-            Ok(SectionName::Piece(name))
+            if let Some(name) = text.strip_prefix("castling.") {
+                if name.is_empty() || name.contains('.') {
+                    return Err(format!("line {line}: invalid castling section [{text}]"));
+                }
+                return Ok(SectionName::Castling(name));
+            }
+            Err(format!("line {line}: unsupported section [{text}]"))
         }
     }
 }
@@ -351,6 +477,16 @@ struct PieceBuilder {
     betza: Option<String>,
     value: i32,
     royal: bool,
+}
+
+#[derive(Default)]
+struct CastlingBuilder {
+    name: String,
+    side: Option<Side>,
+    king_from: Option<String>,
+    king_to: Option<String>,
+    rook_from: Option<String>,
+    rook_to: Option<String>,
 }
 
 enum Value {

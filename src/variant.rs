@@ -40,6 +40,15 @@ impl CastlingSpec {
         rook_from: Sq,
         rook_to: Sq,
     ) -> Result<CastlingSpec, String> {
+        if king_from == rook_from {
+            return Err("castling king and rook cannot start on the same square".into());
+        }
+        if king_to == rook_to {
+            return Err("castling king and rook cannot end on the same square".into());
+        }
+        if geom.x(king_from) == geom.x(rook_from) {
+            return Err("castling king and rook must start on different files".into());
+        }
         let king_path = line(geom, king_from, king_to)?;
         let rook_path = line(geom, rook_from, rook_to)?;
         let mut clean: Vec<Sq> = king_path.iter().chain(rook_path.iter()).copied().collect();
@@ -55,6 +64,12 @@ impl CastlingSpec {
             clean,
             safe: king_path,
         })
+    }
+
+    /// Is the rook on the queen's side of the king? This is the SAN/FEN side of a castle,
+    /// independent of whether the king itself moves left or right (as it can in Chess960).
+    pub fn is_queenside(&self, geom: &Geometry) -> bool {
+        geom.x(self.rook_from) < geom.x(self.king_from)
     }
 }
 

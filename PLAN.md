@@ -11,18 +11,20 @@ they are not reopened.
    board, one mirrored piece list, the start FEN, and pawn/drop/promotion/halfmove options.
    `fen`, `perft`, `divide`, `play`, `move`, `pgn`, and `uci` accept `--variant-file FILE`. Tests
    cover the grammar, validation failures, promotion defaults, drop/halfmove options, and
-   the CLI path. File-defined castling is intentionally still a Rust-only `CastlingSpec`;
-   a start FEN containing castling rights is rejected with a clear error.
+   the CLI path. Castling is now file-defined too, through `[castling.NAME]` sections; see
+   item 3.
 2. **PGN/SAN** — **done in this pass**. `src/pgn.rs` provides one SAN formatter/parser and a
    PGN reader/writer. `angora pgn <variant> <file> [--out FILE]` replays a real file against
    the board and writes canonical PGN; tests cover disambiguation, captures, promotions,
    castling, en passant, check/mate, comments, variations, illegal/ambiguous rejection, and
    a CLI round-trip. Drops use `Q@e4`; state-change moves have no standard SAN.
-3. **File-defined castling** — the top open item. Let a variant file declare king/rook
-   origins and destinations instead of requiring a Rust `CastlingSpec`. Lower impact than
-   PGN because the loader is useful without castling and the built-in variants keep their
-   Rust definitions.
-4. **SEE pin modelling** — the static exchange evaluator only sees a slider pin on one of the
+3. **File-defined castling** — **done in this pass**. A variant file declares each castle
+   with a `[castling.NAME]` section (`side`, `king_from`, `king_to`, `rook_from`, `rook_to`).
+   The loader validates the start-position king/rook and per-side direction, FEN rights
+   accept `KQkq` or Shredder rook-file letters, and move generation, make/unmake, SAN/PGN
+   and coordinate printing/parsing all use the declared geometry. Tests include a Chess960
+   layout, illegal/attacked castles, SAN and PGN round-trips, perft, and the CLI path.
+4. **SEE pin modelling** — the top open item. The static exchange evaluator only sees a slider pin on one of the
    eight straight lines and does not model a hop's screen, so some losing captures are scored
    optimistically. This is a search-correctness improvement with a measurable tactical effect.
 5. **Retest null/LMR thresholds** — the aggressive tuning was reverted because it did not
@@ -37,6 +39,8 @@ they are not reopened.
   single-variant CLI commands; `PLAN.md` item 1 is complete for the documented scope.
 - **PGN/SAN** — `src/pgn.rs`, the `angora pgn` replay/export command, and `tests/pgn.rs`;
   `PLAN.md` item 2 is complete.
+- **File-defined castling** — `src/variant_file.rs` `[castling.*]` sections, FEN/SAN/coordinate
+  integration, and `tests/variant_file.rs`; `PLAN.md` item 3 is complete.
 - **WASM wrapper, C ABI, demo, consumer test** — `06313d9` added `loadAngora`, repeated
   `search`, explicit `dispose`/`angora_clear`, the browser demo, the Node consumer test, and
   the wasm32 build. The wrapper no longer exposes a wall-clock field it cannot measure.

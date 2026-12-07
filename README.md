@@ -12,7 +12,7 @@ things to do:
 |-----:|---------------|
 |highest| work on the project |
 |second| elo against an external engine (UCI; measured vs Stockfish) |
-|next| file-defined castling |
+|next| SEE pin modelling |
 
 ## why use us above other engines
 uh you don't. maybe, idk what's your use case, maybe use fairy stockfish. idk, until the project is finished.
@@ -53,13 +53,15 @@ cargo run --release -- uci             # speak UCI on stdin/stdout
 A board and army can be defined without Rust with a small TOML file. The piece list is mirrored
 for black; use `symbol` when the first letter of a name is not the FEN symbol you want. The
 remaining options are `double_push`, `en_passant`, `drops`, `promotions`, and
-`max_halfmoves` under `[rules]`. File-defined castling is not supported yet: put `-` in the
-FEN castling field.
+`max_halfmoves` under `[rules]`. Castling is declared with `[castling.NAME]` sections; each
+one names its side and the king/rook origins and destinations. Use the FEN `KQkq` or
+Shredder-style rook-file rights and the engine generates, validates, applies, and writes
+the same castles everywhere. A file with no castling section simply has no castling.
 
 ```toml
 [variant]
 name = "archbishop-lite"
-start_fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1"
+start_fen = "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1"
 
 [board]
 width = 8
@@ -67,6 +69,20 @@ height = 8
 
 [rules]
 promotions = "ra"
+
+[castling.kingside]
+side = "white"
+king_from = "e1"
+king_to = "g1"
+rook_from = "h1"
+rook_to = "f1"
+
+[castling.queenside]
+side = "white"
+king_from = "e1"
+king_to = "c1"
+rook_from = "a1"
+rook_to = "d1"
 
 [pieces.king]
 symbol = "k"
@@ -89,6 +105,12 @@ Use it in the single-variant commands (`fen`, `perft`, `divide`, `play`, `move`,
 cargo run --release -- perft --variant-file archbishop.toml 2
 cargo run --release -- play --variant-file archbishop.toml
 ```
+
+Castling SAN follows the rook side, so Chess960 layouts where the king steps toward an
+`a`-side rook still write `O-O-O`. A king or rook already standing on its final square is
+allowed too (either may stay while the other moves). When a castle's king destination is
+also an ordinary one-square king move, the coordinate form prints king-to-rook (for example
+`b1a1`) so the move stays unambiguous; both that form and king-to-destination parse.
 
 ## PGN
 

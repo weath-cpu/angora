@@ -171,7 +171,7 @@ pub fn parse_san(pos: &Position, rules: &dyn GameRules, text: &str) -> Result<Mo
         let mut candidates = legal
             .iter()
             .copied()
-            .filter(|mv| mv.is_castle() && (pos.geom.x(mv.to()) < pos.geom.x(mv.from())) == long);
+            .filter(|mv| mv.is_castle() && castle_is_queenside(pos, v, *mv) == long);
         return unique(candidates.next(), candidates.next(), raw, pos, v);
     }
 
@@ -333,13 +333,23 @@ fn is_capture(pos: &Position, mv: Move) -> bool {
         && (mv.is_en_passant() || !pos.square(mv.to()).is_empty())
 }
 
+fn castle_is_queenside(pos: &Position, v: &Variant, mv: Move) -> bool {
+    v.castlings
+        .get(mv.aux() as usize)
+        .map(|spec| spec.is_queenside(&pos.geom))
+        .unwrap_or_else(|| pos.geom.x(mv.to()) < pos.geom.x(mv.from()))
+}
+
 fn castle_text(pos: &Position, v: &Variant, mv: Move) -> Result<String, String> {
-    let long = pos.geom.x(mv.to()) < pos.geom.x(mv.from());
-    let text = if long { "O-O-O" } else { "O-O" };
-    if v.castlings.is_empty() {
-        return Err("the variant has no castling".into());
-    }
-    Ok(text.into())
+    let spec = v
+        .castlings
+        .get(mv.aux() as usize)
+        .ok_or("castling move has no variant rule")?;
+    Ok(if spec.is_queenside(&pos.geom) {
+        "O-O-O".into()
+    } else {
+        "O-O".into()
+    })
 }
 
 fn disambiguation(pos: &Position, legal: &[Move], mv: Move) -> String {

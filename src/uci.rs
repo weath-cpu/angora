@@ -29,6 +29,23 @@ pub fn move_text(pos: &Position, v: &Variant, mv: Move) -> String {
             pos.geom.algebraic(mv.to())
         );
     }
+    if mv.is_castle() {
+        if let Some(spec) = v.castlings.get(mv.aux() as usize) {
+            // In Chess960 a castle can land on a square the king could also reach with an
+            // ordinary one-square move. Print the king-to-rook form there so the coordinate
+            // string still names the castle uniquely.
+            let (fx, fy) = pos.geom.xy(spec.king_from);
+            let (tx, ty) = pos.geom.xy(spec.king_to);
+            let adjacent = fx.abs_diff(tx) <= 1 && fy.abs_diff(ty) <= 1;
+            if adjacent {
+                return format!(
+                    "{}{}",
+                    pos.geom.algebraic(spec.king_from),
+                    pos.geom.algebraic(spec.rook_from)
+                );
+            }
+        }
+    }
     let mut text = format!(
         "{}{}",
         pos.geom.algebraic(mv.from()),
@@ -66,7 +83,18 @@ pub fn parse_move(v: &Variant, pos: &Position, legal: &[Move], text: &str) -> Op
     let to = geom.parse_sq(&text[2..4])?;
     let promo = text.as_bytes().get(4).copied();
     legal.iter().copied().find(|mv| {
-        if mv.is_drop() || mv.from() != from || mv.to() != to {
+        if mv.is_drop() || mv.from() != from {
+            return false;
+        }
+        if mv.is_castle() {
+            let rook_target = v
+                .castlings
+                .get(mv.aux() as usize)
+                .is_some_and(|spec| spec.rook_from == to);
+            if mv.to() != to && !rook_target {
+                return false;
+            }
+        } else if mv.to() != to {
             return false;
         }
         match promo {
