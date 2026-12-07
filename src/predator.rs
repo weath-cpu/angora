@@ -1,12 +1,15 @@
 //! Predator: an orthodox board with variant-specific royal, queen and win rules.
 //!
 //! The search still sees only [`GameRules`]. Predator turns off check/checkmate, protects
-//! queens from every capturer except a king, forces a queen capture when a non-rook capture
-//! is available, and ends the game on a king-captures-queen or named-piece extinction.
+//! queens from every capturer except a king, forces a queen capture when one is available,
+//! forbids a queen from capturing a rook, and ends the game on a king-captures-queen or
+//! named-piece extinction. Pawns may only underpromote.
 //!
-//! Rule reading used throughout: forced capture constrains only the queen's own move, and
-//! rooks are exempt from forcing but may still be captured. Named pieces are pawns, knights
-//! and bishops.
+//! Rule reading used throughout: forced capture constrains only the queen's own move, so
+//! another piece may still move while the queen has a capture. A queen's available captures
+//! are the non-rook, non-queen, non-royal targets; because a rook is not a legal queen
+//! capture, a lone rook does not force the queen. Named pieces are pawns, knights and
+//! bishops.
 
 use crate::board::{Move, Piece, Position};
 use crate::eval;
@@ -15,7 +18,8 @@ use crate::piece::Side;
 use crate::rules::{self, DrawReason, GameRules, Outcome, StandardRules, WinReason};
 use crate::variant::{self, Variant};
 
-const PROMOTIONS: [char; 4] = ['q', 'r', 'b', 'n'];
+/// Predator pawns may only underpromote: a queen promotion is not a legal move.
+const PROMOTIONS: [char; 3] = ['r', 'b', 'n'];
 
 /// A terminal Predator win is scored inside the mate window so the search prefers it over
 /// any ordinary material score, while still treating it as a win rather than an exact mate.
@@ -80,7 +84,7 @@ impl PredatorRules {
     }
 
     /// Does the side to move have a queen capture that counts for the forced-capture rule?
-    /// Rooks are exempt, and queens and kings are never capturable by a queen here.
+    /// Rooks, queens and royals are never legal queen captures here, so none of them counts.
     fn queen_has_capture(&self, pos: &Position) -> bool {
         let side = pos.turn;
         let Some(queen) = self.queen_kind(side) else {
@@ -234,6 +238,9 @@ impl GameRules for PredatorRules {
         }
         let mover_is_king = v.pieces[from.side as usize][from.kind as usize].royal;
         if !target.is_empty() && self.is_queen(target) && !mover_is_king {
+            return false;
+        }
+        if self.is_queen(from) && self.is_rook(target) {
             return false;
         }
         if self.is_queen(from) && target.is_empty() && self.queen_has_capture(pos) {

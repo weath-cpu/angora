@@ -90,10 +90,11 @@ playable by the search and both players agree which moves are legal. **Landed in
 - `cannons` — 8×8 with hopping cannons instead of knights.
 - `maharaja` — one amazon against a full orthodox army (asymmetric armies).
 - `predator` — orthodox board and army with an immune king, a queen only a king may capture,
-  forced queen captures, and wins by named-piece extinction or a king capturing the queen.
-  Check and checkmate do not apply. The rule reading is fixed: forced capture constrains only
-  the queen's own move, and rooks are exempt from forcing while still being capturable. Named
-  pieces for extinction are pawns, knights and bishops. The rules are a `GameRules` wrapper;
+  forced queen captures, no queen capture of a rook, and wins by named-piece extinction or a
+  king capturing the queen. Pawns may only underpromote. Check and checkmate do not apply.
+  The rule reading is fixed: forced capture constrains only the queen's own move, a queen may
+  choose among multiple legal captures, and a rook is not a legal queen capture (so a lone
+  rook does not force the queen). Named pieces for extinction are pawns, knights and bishops. The rules are a `GameRules` wrapper;
   Predator scores terminal wins (queen capture and extinction, so the win survives deeper
   search). Every optional leaf weight was measured and cut by the strict 95% rule below:
   named material (14–0–18 at 2,000 and 16–0–16 at 8,000 against terminal-only), the
@@ -373,6 +374,8 @@ Also landed:
   A widened fixed-node match on the full long set (128 openings, 256 games) scored
   97–58–101 for the aggressive build, score 0.49, Elo −5 with a 95% interval of −43..32;
   the aggressive variant is therefore not outside the error bar and the constants stay.
+  A time-control sample (100 ms/move, 128 games) was 50–25–53, score 48.8%, Elo −8 with a
+  95% interval of −63..46, so the fixed-node conclusion also holds outside fixed nodes.
   `angora match --engine-tuning aggressive` reproduces that comparison, and the same seed
   and openings replayed every game line identically. Two correctness guards were fixed: checking quiet moves are
   no longer reduced, and `has_non_pawn_material` no longer counts a king, so king-and-pawns
@@ -551,12 +554,14 @@ Later:
 
 ## Known gaps (deliberately not there yet)
 
-- Long-time-control and external-opponent validation of the null/LMR thresholds is still
-  open. The local retest is complete: the aggressive settings remain rejected on nodes, the
-  earlier fixed-time match, and the widened 256-game fixed-node match (97–58–101, −5 Elo,
-  95% −43..32), and all threshold constants stay at their current values. The widen-match
-  harness itself now reports a 95% Elo interval, elapsed time and an explicit seed; the
-  default match remains a quick eight-game signal.
+- Long-time-control validation of the null/LMR thresholds is still open. The local retest
+  is complete: the aggressive settings remain rejected on nodes, the earlier fixed-time
+  match, the widened 256-game fixed-node match (97–58–101, −5 Elo, 95% −43..32), and a
+  128-game 100 ms/move sample (50–25–53, score 48.8%, −8 Elo, 95% −63..46). All threshold
+  constants stay at their current values. The widen-match harness reports a 95% Elo
+  interval, elapsed time and an explicit seed; the default match remains a quick eight-game
+  signal. External Stockfish and the patched Predator fork now cover the external-opponent
+  side.
 - Standard FEN has no promoted bit. Angora writes an eighth field (`... - d4,e5`) only for
   drop variants that actually contain promoted pieces; non-drop FENs remain byte-identical.
   A foreign tool that does not know the field will ignore or reject the extra field, so it

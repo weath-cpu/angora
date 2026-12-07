@@ -26,7 +26,7 @@ cargo run --release -- variants        # list built-in variants
 cargo run --release -- bench           # perft suite + search benchmark
 cargo run --release -- play orthodox   # play it (e2e4, e7e8q to promote, quit to stop)
 cargo run --release -- play crazyhouse # drops: capture a piece, then type Q@e4 to drop it
-cargo run --release -- play predator   # Predator rules: immune king, protected/forced queen
+cargo run --release -- play predator   # Predator: immune king, protected/forced queen, no queen-takes-rook, underpromotion only
 cargo run --release -- play remorse    # Remorse: captures make a piece unable to capture again until a bishop absolves it
 cargo run --release -- match --variant predator --opponent baseline --games 64 --nodes 8000 --openings long  # Predator evaluator A/B
 # The shipped Predator evaluator is terminal wins plus the ordinary evaluator; every optional
@@ -39,6 +39,7 @@ cargo run --release -- match --engine-tuning aggressive --opponent self --games 
 # opening set and fixed node/depth limit replay the same games; --engine-tuning current is the
 # default. The full long set is 128 openings played from both colours.
 cargo run --release -- match --engine stockfish --openings long  # play a foreign UCI engine
+# --engine-option NAME=VALUE passes a UCI option (for example UCI_Variant=greedyqueen).
 cargo run --release -- match --games 32 --nodes 40000 --engine stockfish --engine-nodes 90000 --engine-elo 1320 --openings long  # fixed-node 1320 ladder
 # --nodes fixes Angora's work per move and is the foreign default; --engine-nodes overrides that default.
 cargo run --release -- match --save games.txt --opponent reference  # save a match record

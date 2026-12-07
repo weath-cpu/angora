@@ -56,7 +56,7 @@ fn usage() {
         "                                  run the known tactical suite; replay a match record;"
     );
     println!("                                  --ref-movetime sets the reference clock (default 100 ms)");
-    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-tuning current|aggressive] [--seed N] [--openings default|long] [--threads N] [--save FILE]");
+    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-option NAME=VALUE] [--engine-tuning current|aggressive] [--seed N] [--openings default|long] [--threads N] [--save FILE]");
     println!("                                  --engine-elo N / --engine-skill N limit a foreign engine;");
     println!("                                  --engine-nodes N sets its node budget");
     println!("                [--opponent self|reference|random|baseline]");
@@ -526,6 +526,7 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     let mut engine_command: Option<String> = None;
     let mut engine_elo: Option<u32> = None;
     let mut engine_skill: Option<u32> = None;
+    let mut engine_option_args: Vec<(String, String)> = Vec::new();
     let mut engine_tuning = "current";
     let mut seed = 0x2026_1206u64;
     let mut save: Option<String> = None;
@@ -551,6 +552,15 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
             "--opponent" => opponent = value,
             "--openings" => openings = value,
             "--engine" => engine_command = Some(value.clone()),
+            "--engine-option" => {
+                let (name, value) = value
+                    .split_once('=')
+                    .ok_or("--engine-option needs NAME=VALUE")?;
+                if name.is_empty() {
+                    return Err("--engine-option needs a name".into());
+                }
+                engine_option_args.push((name.to_string(), value.to_string()));
+            }
             "--engine-tuning" => engine_tuning = value,
             "--seed" => seed = value.parse().map_err(|_| "--seed needs a number")?,
             "--engine-elo" => {
@@ -584,6 +594,9 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     if engine_command.is_some() && engine_tuning != "current" {
         return Err("--engine-tuning is for the built-in engine".into());
     }
+    if engine_command.is_none() && !engine_option_args.is_empty() {
+        return Err("--engine-option needs --engine".into());
+    }
     if !matches!(engine_tuning, "current" | "aggressive") {
         return Err(format!(
             "unknown engine tuning {engine_tuning:?} (try current or aggressive)"
@@ -596,8 +609,8 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
     if engine_command.is_some() && predator_eval_opponent {
         return Err("--opponent baseline is for the built-in Predator engine".into());
     }
-    if engine_command.is_some() && variant != "orthodox" {
-        return Err("--engine currently requires the orthodox variant".into());
+    if engine_command.is_some() && !matches!(variant, "orthodox" | "predator") {
+        return Err("--engine currently requires the orthodox or predator variant".into());
     }
 
     let rules = ruleset(variant)?;
@@ -617,6 +630,7 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
         if let Some(skill) = engine_skill {
             options.push(("Skill Level".to_string(), skill.to_string()));
         }
+        options.extend(engine_option_args.iter().cloned());
         options
     };
     let foreign_limits = match (engine_nodes.or(nodes), movetime) {

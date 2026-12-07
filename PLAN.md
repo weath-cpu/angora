@@ -1,18 +1,36 @@
 # Project review plan
 
 Fresh-eyes review of the whole repository. Items are ordered by expected user impact, with
-correctness and interoperability ahead of strength tuning and measurement polish. All items
-found by the review are now complete. The WASM wrapper, C ABI, demo, and consumer test are
-listed at the bottom so they are not reopened.
+correctness and interoperability ahead of strength tuning and measurement polish. The WASM
+wrapper, C ABI, demo, and consumer test are listed at the bottom so they are not reopened.
 
 ## Open work, greatest to least
 
-No reviewed item remains open. The last one, widening match samples, is complete below, and
-no new finding from this review outranks it. External-engine calibration remains a separate
-roadmap gap, not a blocker for this review.
+No reviewed item remains open. The external Predator validation is now complete below;
+the widen-match work was already complete.
 
 ## Completed in this review
 
+- **Default-search tuning overhead** — compared HEAD `cc080bc` against its parent `5fb165e`
+  over five interleaved single-threaded 16-game fixed-node runs. The deterministic game
+  lines are identical and user CPU was **7.249 s** for the parent and **7.126 s** for HEAD
+  (HEAD 1.7% faster, within host noise), so the match-only tuning fields did not slow normal
+  play and no hot-path refactor was needed.
+- **Time-control null/LMR validation** — beyond fixed nodes, the aggressive tuning met the
+  shipped search at **100 ms/move, 128 games**: **50 W, 25 D, 53 L**, score **48.8%**,
+  Elo **−8** (95% **−63..46**). The aggressive variant is not better outside the error bar,
+  so the null/LMR constants again stay unchanged.
+- **Predator rule corrections** — a queen may never capture a rook, a queen with any other
+  legal capture must take one (and may choose among several), and Predator pawns generate
+  only rook, bishop and knight promotions. Tests cover each rule and fail if it is removed;
+  `docs/predator-plan.md` and `ROADMAP.md` now state the shipped reading.
+- **Exact-rule external Predator validation** — added the generic `kingImmune` and
+  `queenNoCaptureTypes` rules to the supplied fork and configured its `greedyqueen` variant
+  with those plus underpromotion. The tracked patch is `docs/salmon-greedyqueen.patch`.
+  Fork perft now matches Angora on the start position, queen-vs-rook, multiple captures,
+  underpromotion and king-under-attack positions. A 64-game Predator match at 2,000
+  nodes/move completed **61–0–3** with no illegal foreign move; the earlier direct match
+  aborted before the fork patch.
 - **Widen match samples** — **done in this pass**. The existing `angora match` harness now
   reports a 95% Elo interval and elapsed time, accepts an explicit `--seed`, and can compare
   the shipped search against an aggressive null/LMR configuration with

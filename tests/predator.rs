@@ -96,16 +96,66 @@ fn queen_must_take_a_non_rook_capture() {
 }
 
 #[test]
-fn rook_captures_are_not_forced() {
+fn queen_cannot_capture_a_rook() {
     let rules = predator();
     let pos = position(rules.as_ref(), "4k3/7p/8/3r4/8/8/P7/3QK3 w - - 0 1");
     assert!(
-        find_move(&pos, rules.as_ref(), "d1", "d2").is_some(),
-        "a rook capture does not force the queen"
+        find_move(&pos, rules.as_ref(), "d1", "d5").is_none(),
+        "a queen may never capture a rook"
     );
     assert!(
+        find_move(&pos, rules.as_ref(), "d1", "d2").is_some(),
+        "a rook is not a capture that forces the queen"
+    );
+
+    // A rook and a pawn are both on queen lines: the pawn is forced, the rook is still off.
+    let pos = position(rules.as_ref(), "4k3/7p/8/3p3r/8/8/P7/3QK3 w - - 0 1");
+    assert!(find_move(&pos, rules.as_ref(), "d1", "d5").is_some());
+    assert!(find_move(&pos, rules.as_ref(), "d1", "h5").is_none());
+    assert!(find_move(&pos, rules.as_ref(), "d1", "d2").is_none());
+}
+
+#[test]
+fn queen_may_choose_between_captures() {
+    let rules = predator();
+    let pos = position(rules.as_ref(), "4k3/7p/8/3p3p/8/8/P7/3QK3 w - - 0 1");
+    assert!(
         find_move(&pos, rules.as_ref(), "d1", "d5").is_some(),
-        "the queen may still take the rook"
+        "the pawn on the file is a legal queen capture"
+    );
+    assert!(
+        find_move(&pos, rules.as_ref(), "d1", "h5").is_some(),
+        "the pawn on the diagonal is a legal queen capture"
+    );
+    assert!(
+        find_move(&pos, rules.as_ref(), "d1", "d2").is_none(),
+        "a quiet queen move is illegal while either capture exists"
+    );
+}
+
+#[test]
+fn predator_pawns_only_underpromote() {
+    let rules = predator();
+    let pos = position(rules.as_ref(), "4k3/P6p/8/8/8/8/8/4K3 w - - 0 1");
+    let promotions: Vec<char> = legal(&pos, rules.as_ref())
+        .into_iter()
+        .filter(|mv| mv.is_promotion())
+        .map(|mv| {
+            rules
+                .variant()
+                .piece(Side::White, mv.promo())
+                .sym
+                .to_ascii_lowercase()
+        })
+        .collect();
+    assert_eq!(
+        promotions,
+        vec!['r', 'b', 'n'],
+        "the only legal promotions are rook, bishop and knight"
+    );
+    assert!(
+        !promotions.contains(&'q'),
+        "queen promotion is forbidden in Predator"
     );
 }
 

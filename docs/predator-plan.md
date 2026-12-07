@@ -34,9 +34,12 @@ The request contained four rules:
 
 1. The king cannot be checked, checkmated, or captured.
 2. The queen cannot be captured by any piece except the opposing king.
-3. The queen must capture a piece if it can; rooks are excluded.
+3. The queen must capture a piece if it can; a queen may never capture a rook. If several
+   legal captures exist, the queen may choose between them.
 4. A side wins when the opposing side has no knights, pawns, or bishops left. A side also wins
    if its king captures the opposing queen.
+
+Pawns may only underpromote: rook, bishop or knight, never queen.
 
 The interpretation that shipped:
 
@@ -48,9 +51,13 @@ The interpretation that shipped:
   opposing queen is illegal. A king capture of the queen is legal and immediately wins for
   the capturing side.
 - **Forced queen capture** means: if the side to move's queen has at least one legal capture,
-  every queen move that does not capture is illegal. Other pieces are unaffected. "Rooks are
-  excluded" is read as *a queen is never forced to capture a rook*, while a rook capture stays
-  legal when the queen chooses it.
+  every queen move that does not capture is illegal. Other pieces are unaffected. A queen
+  capture of a rook is never legal, so a rook is not counted as an available capture and a
+  lone rook does not force the queen. If several non-rook captures exist, the queen may choose
+  between them and every one of those captures remains legal.
+- **Underpromotion** is a promotion rule, not an evaluator preference: Predator's pawns
+  generate rook, bishop and knight promotions only, and a move that promotes to queen is
+  rejected at generation and parsing time.
 - **Extinction win** checks only the three named kinds (knight, pawn, bishop). Rooks, queens
   and kings do not count toward the loss condition.
 - **Priority:** king-captures-queen and named-piece extinction are terminal and are checked
@@ -148,6 +155,11 @@ Rules as implemented:
   again becomes guilty again.
 - The rest of the army is never frozen: only the blessing bishop uses the turn.
 
+Rule-focused tests now cover the shipped reading: `tests/predator.rs` has a queen that
+cannot take a rook (and is not forced by one), two pawn captures where either is legal, and
+a pawn that generates only rook/bishop/knight promotions. The same tests fail if any of
+these restrictions is removed.
+
 Implementation shape, all of it general:
 
 - `Piece.state` is one rule-defined byte per piece (`STATE_CLEAN` = 0). Its Zobrist key is
@@ -187,6 +199,17 @@ and promotion all apply. Guilt applies to every piece, including the king and a 
 - **Phase D — custom-variant hardening.** Two variants with different rule shapes now exercise
   the hooks (an immunity/legality variant and a state-carrying variant). Both run through the
   CLI, UCI, save/replay, matches and perft.
+
+## External fork
+
+The supplied `salmon` fork at `e2165d5e` now has a matching `greedyqueen`:
+`docs/salmon-greedyqueen.patch` adds `kingImmune` (kings cannot be captured and check/king
+safety is not part of legality) and `queenNoCaptureTypes` (queen cannot capture a rook), then
+sets `greedyqueen` to those rules with `promotionPieceTypes = rbn`. Apply it from the fork
+root with `patch -p1 < docs/salmon-greedyqueen.patch`. Its perft matches Angora
+on the start position, queen-vs-rook, multiple queen captures, underpromotion and a king
+under attack. A 64-game Predator match at 2,000 nodes/move completed 61–0–3 with no illegal
+foreign move.
 
 ## Acceptance criteria
 
