@@ -1,0 +1,48 @@
+# Project review plan
+
+Fresh-eyes review of the whole repository. Items are ordered by expected user impact, with
+correctness and interoperability ahead of strength tuning and measurement polish. The WASM
+wrapper, C ABI, demo, and consumer test are already complete and are listed at the bottom so
+they are not reopened.
+
+## Open work, greatest to least
+
+1. **Custom variant files** — **done in this pass**. A data-only TOML loader now defines the
+   board, one mirrored piece list, the start FEN, and pawn/drop/promotion/halfmove options.
+   `fen`, `perft`, `divide`, `play`, `move`, and `uci` accept `--variant-file FILE`. Tests
+   cover the grammar, validation failures, promotion defaults, drop/halfmove options, and
+   the CLI path. File-defined castling is intentionally still a Rust-only `CastlingSpec`;
+   a start FEN containing castling rights is rejected with a clear error.
+2. **PGN/SAN** — import/export orthodox games with existing chess tools. The coordinate and
+   UCI paths already work; this is interoperability, not engine correctness.
+3. **File-defined castling** — let a variant file declare king/rook origins and destinations
+   instead of requiring a Rust `CastlingSpec`. Lower impact than PGN because the loader is
+   useful without castling and the built-in variants keep their Rust definitions.
+4. **SEE pin modelling** — the static exchange evaluator only sees a slider pin on one of the
+   eight straight lines and does not model a hop's screen, so some losing captures are scored
+   optimistically. This is a search-correctness improvement with a measurable tactical effect.
+5. **Retest null/LMR thresholds** — the aggressive tuning was reverted because it did not
+   beat the defaults on held-out games; the remaining question needs longer controls and an
+   external opponent, not another local tuning pass.
+6. **Widen match samples** — the default match is eight games. Keep the small default for a
+   quick signal, but use the long opening set and more games before making strength claims.
+
+## Completed in this review
+
+- **Custom variant files** — `src/variant_file.rs` plus `--variant-file` support in the
+  single-variant CLI commands; `PLAN.md` item 1 is complete for the documented scope.
+- **WASM wrapper, C ABI, demo, consumer test** — `06313d9` added `loadAngora`, repeated
+  `search`, explicit `dispose`/`angora_clear`, the browser demo, the Node consumer test, and
+  the wasm32 build. The wrapper no longer exposes a wall-clock field it cannot measure.
+- **UCI clocks, asynchronous stop, and search info** — `c0ea85f` and `06313d9` added
+  `wtime`/`btime`/increments/movestogo, `infinite`, `stop`, and standard `info` lines.
+- **Strict FEN parsing** — `22bf350` rejects trailing FEN fields instead of accepting a valid
+  prefix.
+- **Repository quality gates** — `edb110b` added CI formatting, clippy, debug/release tests,
+  the fixed depth-six node check, and the wasm build.
+
+## Verification rule
+
+Every change must leave these green: `cargo fmt --all -- --check`, clippy with
+`-D warnings`, debug and release `cargo test`, release build, the wasm32 lib build,
+`sh web/build.sh`, and `node web/consumer-test.mjs`.

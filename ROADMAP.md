@@ -463,17 +463,19 @@ Landed:
   dominated by those four games, which is why the set was enlarged. The samples are still
   small and the reference is this same search, not a foreign engine.
 
+Landed:
+- **Variant files** (`src/variant_file.rs`): a dependency-free TOML subset defines the
+  board, one mirrored piece list, the start FEN, and the pawn/drop/promotion/halfmove
+  options. `angora fen`, `perft`, `divide`, `play`, `move` and `uci` accept
+  `--variant-file FILE` in place of a built-in name. Tests cover parsing, duplicate symbols,
+  unknown keys, bad Betza, missing start FENs, promotion defaults, and the CLI path. The
+  format is data-only: file-defined castling is still a Rust `CastlingSpec`, and a start FEN
+  with castling rights is rejected with a clear error.
+
 Still to do:
-- A variant file format so pieces/rules can be defined without writing Rust:
-  ```toml
-  [board]
-  width = 10
-  height = 8
-  [pieces.archbishop]
-  betza = "BN"
-  value = 750
-  ```
-- `angora play --variant-file foo.toml`.
+- File-defined castling geometry for variant files.
+- `angora play --variant-file foo.toml` is covered; the remaining M6 work is PGN/SAN, which
+  is listed in M7.
 
 ### M7 — Packaging (in progress)
 
@@ -533,8 +535,9 @@ Later:
   drop variants that actually contain promoted pieces; non-drop FENs remain byte-identical.
   A foreign tool that does not know the field will ignore or reject the extra field, so it
   cannot round-trip promoted identity (the board itself is otherwise legal).
-- There is no variant file format: new pieces/rules are Rust code (`Variant` data + a
-  `GameRules` impl). The loader is M6.
+- Variant files cover pieces, board size, start FEN, pawn/drop/promotion/halfmove options.
+  File-defined castling still needs a `CastlingSpec` in Rust; the loader rejects a start FEN
+  with castling rights rather than pretending the rights exist.
 - Mobility, king safety and pawn structure are the positional terms; the weights are
   hand-set constants. An SPSA tuner was tried and removed: at fixed depth its best
   training candidate scored 0.69 and at fixed time 0.81, but held-out validation scored

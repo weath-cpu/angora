@@ -166,16 +166,28 @@ pub fn default_outcome(pos: &Position, rules: &dyn GameRules) -> Option<Outcome>
 pub struct StandardRules {
     variant: Variant,
     fen: String,
-    promo_syms: &'static [char],
+    promo_syms: Vec<char>,
+    max_halfmoves: u32,
 }
 
 impl StandardRules {
-    pub fn new(variant: Variant, start_fen: &str, promo_syms: &'static [char]) -> StandardRules {
+    pub fn new(
+        variant: Variant,
+        start_fen: &str,
+        promo_syms: impl Into<Vec<char>>,
+    ) -> StandardRules {
         StandardRules {
             variant,
             fen: start_fen.to_string(),
-            promo_syms,
+            promo_syms: promo_syms.into(),
+            max_halfmoves: 100,
         }
+    }
+
+    /// Override the halfmove limit used by the draw rule.
+    pub fn with_max_halfmoves(mut self, max_halfmoves: u32) -> StandardRules {
+        self.max_halfmoves = max_halfmoves;
+        self
     }
 }
 
@@ -204,8 +216,8 @@ impl GameRules for StandardRules {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for sym in self.promo_syms {
-            if let Some(kind) = self.variant.find_kind(side, *sym) {
+        for &sym in &self.promo_syms {
+            if let Some(kind) = self.variant.find_kind(side, sym) {
                 if kind != piece.kind
                     && !out.contains(&kind)
                     && !self.variant.piece(side, kind).royal
@@ -215,6 +227,10 @@ impl GameRules for StandardRules {
             }
         }
         out
+    }
+
+    fn max_halfmoves(&self) -> u32 {
+        self.max_halfmoves
     }
 
     fn outcome(&self, pos: &Position) -> Option<Outcome> {
@@ -236,34 +252,34 @@ pub fn builtins() -> Vec<Box<dyn GameRules>> {
         Box::new(StandardRules::new(
             variant::orthodox(),
             ORTHODOX_FEN,
-            &['q', 'r', 'b', 'n'],
+            vec!['q', 'r', 'b', 'n'],
         )),
         Box::new(StandardRules::new(
             variant::capablanca(),
             CAPABLANCA_FEN,
-            &['q', 'r', 'b', 'n', 'a', 'c'],
+            vec!['q', 'r', 'b', 'n', 'a', 'c'],
         )),
         Box::new(StandardRules::new(
             variant::petit(),
             PETIT_FEN,
-            &['q', 'r', 'b', 'n'],
+            vec!['q', 'r', 'b', 'n'],
         )),
         Box::new(StandardRules::new(
             variant::cannons(),
             CANNONS_FEN,
-            &['q', 'r', 'b', 'n', 'c'],
+            vec!['q', 'r', 'b', 'n', 'c'],
         )),
         Box::new(StandardRules::new(
             variant::maharaja(),
             MAHARAJA_FEN,
-            &['q'],
+            vec!['q'],
         )),
         Box::new(crate::predator::PredatorRules::new()),
         Box::new(crate::remorse::RemorseRules::new()),
         Box::new(StandardRules::new(
             variant::crazyhouse(),
             CRAZYHOUSE_FEN,
-            &['q', 'r', 'b', 'n'],
+            vec!['q', 'r', 'b', 'n'],
         )),
     ]
 }

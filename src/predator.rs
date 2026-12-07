@@ -60,7 +60,7 @@ impl PredatorRules {
     }
 
     fn standard() -> StandardRules {
-        StandardRules::new(variant::orthodox(), rules::ORTHODOX_FEN, &PROMOTIONS)
+        StandardRules::new(variant::orthodox(), rules::ORTHODOX_FEN, PROMOTIONS)
     }
 
     fn queen_kind(&self, side: Side) -> Option<u8> {

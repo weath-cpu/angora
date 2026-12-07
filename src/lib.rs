@@ -19,6 +19,7 @@ pub mod tactics;
 pub mod tt;
 pub mod uci;
 pub mod variant;
+pub mod variant_file;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

@@ -44,6 +44,9 @@ fn usage() {
     println!("  angora divide <variant> <depth> [fen]");
     println!("  angora play <variant> [depth] [fen]");
     println!("  angora move <variant> <fen> <moves...>   apply moves and print the result");
+    println!(
+        "  replace <variant> with --variant-file FILE in fen, perft, divide, play, move and uci"
+    );
     println!("  angora bench                    perft suite + search benchmark");
     println!("  angora uci [variant]           speak UCI on stdin/stdout");
     println!("  angora tactics [--depth D | --movetime MS] [--replay FILE [--reference CMD [--ref-movetime MS]]]");
@@ -65,6 +68,19 @@ fn usage() {
 
 fn ruleset(name: &str) -> Result<Box<dyn GameRules>, String> {
     rules::find(name).ok_or_else(|| format!("unknown variant {name:?} (try `angora variants`)"))
+}
+
+/// A built-in name in the first argument, or `--variant-file FILE`.
+fn rules_from_args(args: &[String]) -> Result<(Box<dyn GameRules>, usize), String> {
+    if args.first().map(String::as_str) == Some("--variant-file") {
+        let path = args.get(1).ok_or("--variant-file needs a file path")?;
+        Ok((angora::variant_file::load(path)?, 2))
+    } else {
+        let name = args
+            .first()
+            .ok_or("expected a variant name or --variant-file FILE")?;
+        Ok((ruleset(name)?, 1))
+    }
 }
 
 fn position_from(rules: &dyn GameRules, args: &[String]) -> Result<Position, String> {
@@ -91,10 +107,9 @@ fn list_variants() {
 }
 
 fn cmd_fen(args: &[String]) -> Result<(), String> {
-    let name = args.first().ok_or("fen needs a variant name")?;
-    let rules = ruleset(name)?;
-    let fen = if args.len() > 1 {
-        args[1..].join(" ")
+    let (rules, used) = rules_from_args(args)?;
+    let fen = if args.len() > used {
+        args[used..].join(" ")
     } else {
         rules.start_fen().to_string()
     };
@@ -104,14 +119,13 @@ fn cmd_fen(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_perft(args: &[String]) -> Result<(), String> {
-    let name = args.first().ok_or("perft needs a variant name")?;
+    let (rules, used) = rules_from_args(args)?;
     let depth: u32 = args
-        .get(1)
+        .get(used)
         .ok_or("perft needs a depth")?
         .parse()
         .map_err(|_| "depth must be a number")?;
-    let rules = ruleset(name)?;
-    let mut pos = position_from(rules.as_ref(), args.get(2..).unwrap_or(&[]))?;
+    let mut pos = position_from(rules.as_ref(), args.get(used + 1..).unwrap_or(&[]))?;
     let started = Instant::now();
     let nodes = perft(&mut pos, rules.as_ref(), depth);
     let elapsed = started.elapsed();
@@ -127,14 +141,13 @@ fn cmd_perft(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_divide(args: &[String]) -> Result<(), String> {
-    let name = args.first().ok_or("divide needs a variant name")?;
+    let (rules, used) = rules_from_args(args)?;
     let depth: u32 = args
-        .get(1)
+        .get(used)
         .ok_or("divide needs a depth")?
         .parse()
         .map_err(|_| "depth must be a number")?;
-    let rules = ruleset(name)?;
-    let mut pos = position_from(rules.as_ref(), args.get(2..).unwrap_or(&[]))?;
+    let mut pos = position_from(rules.as_ref(), args.get(used + 1..).unwrap_or(&[]))?;
     let mut total = 0;
     for (mv, nodes) in perft_divide(&mut pos, rules.as_ref(), depth) {
         println!("{:>10}  {}", nodes, move_string(&pos, rules.as_ref(), mv));
@@ -145,14 +158,13 @@ fn cmd_divide(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_move(args: &[String]) -> Result<(), String> {
-    let name = args.first().ok_or("move needs a variant name")?;
-    let rules = ruleset(name)?;
-    if args.len() < 2 {
-        return Err("move needs a quoted FEN followed by moves".into());
-    }
-    let mut pos = rules.position(&args[1])?;
+    let (rules, used) = rules_from_args(args)?;
+    let fen = args
+        .get(used)
+        .ok_or("move needs a quoted FEN followed by moves")?;
+    let mut pos = rules.position(fen)?;
     let v = rules.variant();
-    for text in &args[2..] {
+    for text in &args[used + 1..] {
         let mut legal = Vec::new();
         angora::movegen::generate_legal_into(&mut pos, rules.as_ref(), &mut legal);
         let mv = angora::uci::parse_move(v, &pos, &legal, text)
@@ -192,13 +204,12 @@ fn move_string(pos: &Position, rules: &dyn GameRules, mv: Move) -> String {
 }
 
 fn cmd_play(args: &[String]) -> Result<(), String> {
-    let name = args.first().ok_or("play needs a variant name")?;
-    let depth: u32 = match args.get(1) {
+    let (rules, used) = rules_from_args(args)?;
+    let depth: u32 = match args.get(used) {
         Some(text) => text.parse().map_err(|_| "depth must be a number")?,
         None => 6,
     };
-    let rules = ruleset(name)?;
-    let mut pos = position_from(rules.as_ref(), args.get(2..).unwrap_or(&[]))?;
+    let mut pos = position_from(rules.as_ref(), args.get(used + 1..).unwrap_or(&[]))?;
     let v = rules.variant();
     println!(
         "angora {} — variant {} ({}x{})",
@@ -365,8 +376,11 @@ fn cmd_bench() -> Result<(), String> {
 }
 
 fn cmd_uci(args: &[String]) -> Result<(), String> {
-    let name = args.first().map(|s| s.as_str()).unwrap_or("orthodox");
-    let rules = ruleset(name)?;
+    let rules = if args.is_empty() {
+        ruleset("orthodox")?
+    } else {
+        rules_from_args(args)?.0
+    };
     angora::uci::serve(rules.as_ref())
 }
 

@@ -35,7 +35,7 @@ impl RemorseRules {
         variant.name = "remorse".to_string();
         variant.capture_state = Some(GUILTY);
         RemorseRules {
-            inner: StandardRules::new(variant, rules::ORTHODOX_FEN, &PROMOTIONS),
+            inner: StandardRules::new(variant, rules::ORTHODOX_FEN, PROMOTIONS),
         }
     }
 

@@ -12,7 +12,7 @@ things to do:
 |-----:|---------------|
 |highest| work on the project |
 |second| elo against an external engine (UCI; measured vs Stockfish) |
-|least| convert it into a single thread wasm file |
+|next| PGN/SAN interoperability |
 
 ## why use us above other engines
 uh you don't. maybe, idk what's your use case, maybe use fairy stockfish. idk, until the project is finished.
@@ -44,6 +44,47 @@ cargo run --release -- tactics --replay games.txt --reference stockfish  # lost 
 # add --ref-movetime MS to set the replay reference's clock (default 100 ms).
 # saved records name the variant they were played under; records without one replay as orthodox.
 cargo run --release -- uci             # speak UCI on stdin/stdout
+```
+
+## Variant files
+
+A board and army can be defined without Rust with a small TOML file. The piece list is mirrored
+for black; use `symbol` when the first letter of a name is not the FEN symbol you want. The
+remaining options are `double_push`, `en_passant`, `drops`, `promotions`, and
+`max_halfmoves` under `[rules]`. File-defined castling is not supported yet: put `-` in the
+FEN castling field.
+
+```toml
+[variant]
+name = "archbishop-lite"
+start_fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1"
+
+[board]
+width = 8
+height = 8
+
+[rules]
+promotions = "ra"
+
+[pieces.king]
+symbol = "k"
+betza = "K"
+royal = true
+
+[pieces.rook]
+betza = "R"
+value = 500
+
+[pieces.archbishop]
+betza = "BN"
+value = 750
+```
+
+Use it in the single-variant commands (`fen`, `perft`, `divide`, `play`, `move`, and `uci`):
+
+```sh
+cargo run --release -- perft --variant-file archbishop.toml 2
+cargo run --release -- play --variant-file archbishop.toml
 ```
 
 ## WebAssembly
