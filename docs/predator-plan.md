@@ -221,6 +221,12 @@ test fixture's recorded 254–1–1 result, not from a fresh timing run. The har
 per game, so these are two paired controls rather than a single dual-cap game: the node
 sample matches search work, while the clock sample matches thinking time.
 
+An agent working from the fork alone can start from `docs/salmon-implementation-prompt.md`,
+which restates the six rules with the edge cases that bite (the queen-capture lock and its
+recursion trap, `kingImmune` ordering), the acceptance move set per FEN, and Angora's
+reference predator perft for the start position and every rule position at depths 1–3 —
+including why the start count is 8844 rather than orthodox 8902.
+
 ## Acceptance criteria
 
 - Predator and Remorse are playable from the CLI and through UCI without `search.rs` knowing
