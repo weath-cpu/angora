@@ -108,7 +108,7 @@ the UCI handshake keeps its fixed `Eval <key>` / `Play <key>` table.
 | `tests/eval_weights.rs::a_piece_delta_reaches_the_search_score` | the search reports the weighted score |
 | `tests/variants.rs::a_custom_piece_carries_its_own_weights` | a piece declared only in a file is weighted by that name end to end |
 | `tests/uci.rs::the_handshake_has_no_per_piece_option` | per-piece keys stay file-only |
-| `tests/piece_weight_match.rs::the_documented_piece_weight_match_replays` | the README's 128-game check replays 43/34/51 at the same seed and limits |
+| `tests/piece_weight_match.rs::the_documented_piece_weight_match_replays` | the README's 256-game check replays 87/72/97 at the same seed and limits |
 
 Guard checks: zeroing the piece bonus makes the move test fail (`e2e4` instead of `b1c3`);
 zeroing the eval delta makes the score test fail (339 instead of 439). Trade tests assert exact
@@ -117,9 +117,9 @@ zeroing the eval delta makes the score test fail (339 instead of 439). Trade tes
 ## Deliberately not built
 
 - `[profile]` sections, `--profile`, and the `aggressive` / `solid` / `positional` presets.
-- An automated tuning grid or per-piece defaults. A one-off 128-game check on a custom 8x8
-  variant with `[play.pieces] archbishop = 120` scored 46.9% at 1,500 nodes/move
-  (−22 Elo, 95% −82..+38). The interval includes 0, so the shipped defaults stay.
+- An automated tuning grid or per-piece defaults. A one-off 256-game check on a custom 8x8
+  variant with `[play.pieces] archbishop = 120` scored 48.0% at 1,500 nodes/move
+  (−14 Elo, 95% −56..+29). The interval includes 0, so the shipped defaults stay.
 - UCI options for piece names.
 - Per-square weight tables, automatic tuning, a neural evaluator, or a scripting language in
   the variant file.

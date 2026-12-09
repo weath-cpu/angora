@@ -156,8 +156,8 @@ case-insensitive duplicates and out-of-range values fail: a variant file names t
 weight file that names a piece the applied variant does not have fails with the unknown piece,
 the section and the variant.
 A one-off fixed-node check played a per-piece play weight against the same custom variant without
-the row: `[play.pieces] archbishop = 120` over 128 games from 64 seeded starts, both colours, at
-1,500 nodes/move scored 46.9% (−22 Elo, 95% −82..+38). The interval includes 0, so the weight did
+the row: `[play.pieces] archbishop = 120` over 256 games from 128 seeded starts, both colours, at
+1,500 nodes/move scored 48.0% (−14 Elo, 95% −56..+29). The interval includes 0, so the weight did
 not show a measurable gain and the defaults keep no piece row. Replay it with `cargo test
 --release --test piece_weight_match -- --ignored`.
 

@@ -2,8 +2,8 @@
 //!
 //! The built-in match harness gives both colours the same rules, so a per-piece play weight
 //! cannot be A/B tested through the CLI: one side must search with a different rules object.
-//! This ignored test does that in-process and pins the documented 128-game result. It takes
-//! about 30 seconds in release.
+//! This ignored test does that in-process and pins the documented 256-game result. It takes
+//! about 70 seconds in release.
 //!
 //! ```sh
 //! cargo test --release --test piece_weight_match -- --ignored --nocapture
@@ -95,9 +95,9 @@ value = 750
 "#;
 
 #[test]
-#[ignore = "128-game fixed-node measurement (about 30 seconds in release)"]
+#[ignore = "256-game fixed-node measurement (about 70 seconds in release)"]
 fn the_documented_piece_weight_match_replays() {
-    const GAMES: usize = 128;
+    const GAMES: usize = 256;
     const NODES: u64 = 1_500;
     const SEED: u64 = 20_261_209;
 
@@ -121,7 +121,7 @@ fn the_documented_piece_weight_match_replays() {
     );
 
     let openings = matches::variant_openings(base.as_ref(), GAMES, SEED, 6);
-    assert_eq!(openings.len(), 64, "the documented match used 64 starts");
+    assert_eq!(openings.len(), 128, "the documented match used 128 starts");
     let opening_refs: Vec<&str> = openings.iter().map(String::as_str).collect();
     let pairs = matches::opening_pairs(&opening_refs, 0, GAMES);
     assert_eq!(pairs.len(), GAMES);
@@ -166,7 +166,7 @@ fn the_documented_piece_weight_match_replays() {
     );
     assert_eq!(
         (wins, draws, losses),
-        (43, 34, 51),
+        (87, 72, 97),
         "the documented match changed; update README and the weights plan if this is real"
     );
 }
