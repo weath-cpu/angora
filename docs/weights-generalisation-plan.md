@@ -81,10 +81,11 @@ the UCI handshake keeps its fixed `Eval <key>` / `Play <key>` table.
 - **UCI.** The handshake lists the fixed keys and no piece-named option; a test pins that. A
   per-piece row is therefore file-only, because the handshake is fixed before a variant is
   known.
-- **Match.** `--weights` applies to the built-in side. A foreign engine cannot receive a
-  piece-named key, so `angora match --engine ... --weights FILE` rejects a set that carries
-  per-piece rows, naming the rows, instead of running a half-tuned match. The rejection hint
-  points at a built-in opponent. A built-in match reports the row counts it applied.
+- **Match.** `--weights` tunes the built-in rules, so both colours of a built-in match play
+  the weighted game. A foreign engine cannot receive a piece-named key, so `angora match
+  --engine ... --weights FILE` rejects a set that carries per-piece rows, naming the rows,
+  instead of running a half-tuned match. The rejection hint points at a built-in opponent. A
+  built-in match reports the row counts it applied to both sides.
 
 ## Tests
 
@@ -98,6 +99,8 @@ the UCI handshake keeps its fixed `Eval <key>` / `Play <key>` table.
 | `tests/weights_files.rs::the_cli_rejects_a_piece_row_the_variant_lacks` | `angora weights` cannot print a table the variant will refuse |
 | `tests/weights_files.rs::match_rejects_per_piece_weights_with_a_foreign_engine` | no silent half-tune; the error names the row |
 | `tests/play_weights.rs::a_favourite_piece_weight_moves_the_root_choice` | a positive row moves the piece, `-500` avoids it |
+| `tests/play_weights.rs::a_file_without_piece_rows_keeps_the_default_search` | no row leaves empty tables and the same best move, score, depth, nodes and PV as explicit defaults |
+| `tests/play_weights.rs::variant_file_piece_rows_validate_like_play_keys` | out-of-range, duplicate and unknown piece rows fail at load with the line |
 | `tests/play_weights.rs::a_piece_bonus_is_added_to_the_capture_bonus` | capture plus piece add exactly; an unweighted piece pays nothing |
 | `tests/play_weights.rs::trade_seeks_even_captures_and_still_allows_winning_ones` | even trade kept at `+400`, refused at `-400`; a free rook still taken |
 | `tests/play_weights.rs::trade_and_sacrifice_pay_different_see_signs` | one capture pays `trade` or `sacrifice`, never both |
@@ -105,6 +108,7 @@ the UCI handshake keeps its fixed `Eval <key>` / `Play <key>` table.
 | `tests/eval_weights.rs::a_piece_delta_reaches_the_search_score` | the search reports the weighted score |
 | `tests/variants.rs::a_custom_piece_carries_its_own_weights` | a piece declared only in a file is weighted by that name end to end |
 | `tests/uci.rs::the_handshake_has_no_per_piece_option` | per-piece keys stay file-only |
+| `tests/piece_weight_match.rs::the_documented_piece_weight_match_replays` | the README's 128-game check replays 43/34/51 at the same seed and limits |
 
 Guard checks: zeroing the piece bonus makes the move test fail (`e2e4` instead of `b1c3`);
 zeroing the eval delta makes the score test fail (339 instead of 439). Trade tests assert exact
@@ -115,7 +119,7 @@ zeroing the eval delta makes the score test fail (339 instead of 439). Trade tes
 - `[profile]` sections, `--profile`, and the `aggressive` / `solid` / `positional` presets.
 - An automated tuning grid or per-piece defaults. A one-off 128-game check on a custom 8x8
   variant with `[play.pieces] archbishop = 120` scored 46.9% at 1,500 nodes/move
-  (−22 Elo, 95% −82..+38), so it did not clear the 95% rule and the shipped defaults stay.
+  (−22 Elo, 95% −82..+38). The interval includes 0, so the shipped defaults stay.
 - UCI options for piece names.
 - Per-square weight tables, automatic tuning, a neural evaluator, or a scripting language in
   the variant file.

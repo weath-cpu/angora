@@ -225,7 +225,7 @@ impl Variant {
     ///
     /// A name the variant does not have returns [`UnknownPiece`]; the caller adds its context
     /// (a file line, or the section and variant).
-    pub fn resolve_piece_rows<'a>(
+    pub(crate) fn resolve_piece_rows<'a>(
         &self,
         rows: impl IntoIterator<Item = (&'a str, i64)>,
     ) -> Result<PieceWeights, UnknownPiece> {
@@ -235,7 +235,7 @@ impl Variant {
     /// Like [`resolve_piece_rows`](Variant::resolve_piece_rows), but starts from `base` so a
     /// weight set can patch a variant file's rows instead of replacing them. Empty rows return
     /// `base` unchanged.
-    pub fn resolve_piece_rows_on<'a>(
+    pub(crate) fn resolve_piece_rows_on<'a>(
         &self,
         rows: impl IntoIterator<Item = (&'a str, i64)>,
         base: &PieceWeights,
@@ -418,9 +418,9 @@ pub type PieceWeights = [Vec<i32>; 2];
 
 /// A row whose piece name the variant does not have, and its position in the row list.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnknownPiece {
-    pub row: usize,
-    pub name: String,
+pub(crate) struct UnknownPiece {
+    pub(crate) row: usize,
+    pub(crate) name: String,
 }
 
 /// Add or replace one named weight, matching the name in any case. A zero value is stored

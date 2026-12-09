@@ -158,7 +158,8 @@ the section and the variant.
 A one-off fixed-node check played a per-piece play weight against the same custom variant without
 the row: `[play.pieces] archbishop = 120` over 128 games from 64 seeded starts, both colours, at
 1,500 nodes/move scored 46.9% (−22 Elo, 95% −82..+38). The interval includes 0, so the weight did
-not show a measurable gain and the defaults keep no piece row.
+not show a measurable gain and the defaults keep no piece row. Replay it with `cargo test
+--release --test piece_weight_match -- --ignored`.
 
 ```toml
 [eval.pieces]

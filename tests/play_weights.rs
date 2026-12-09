@@ -9,6 +9,7 @@
 
 use angora::eval::{self, EvalWeights, PlayWeights};
 use angora::rules::{self, GameRules};
+use angora::variant_file;
 use angora::{movegen, search, uci, Limits, Move, Position, Side, Variant};
 
 /// A deterministic xorshift, so the seeded probe positions never move between runs.
@@ -882,6 +883,64 @@ fn zero_weights_leave_the_search_alone() {
 }
 
 #[test]
+fn a_file_without_piece_rows_keeps_the_default_search() {
+    // A variant file with no `[play.pieces]` section must leave both piece tables empty and
+    // search exactly like the default empty tables. This is the pre-piece-weight path: the
+    // best move, score, depth, node count and PV must all be identical.
+    let plain = variant_file::parse(FILE, "fallback").expect("the file loads");
+    assert!(
+        plain
+            .variant()
+            .play_piece_bonus
+            .iter()
+            .all(|table| table.is_empty()),
+        "no [play.pieces] section means no play table"
+    );
+    assert!(
+        plain
+            .variant()
+            .eval_piece_delta
+            .iter()
+            .all(|table| table.is_empty()),
+        "no [eval.pieces] section means no eval table"
+    );
+
+    let start = plain.start_position();
+    let mut copy = start.clone();
+    let base = search::search(&mut copy, plain.as_ref(), Limits::depth(4));
+
+    let mut explicit = variant_file::parse(FILE, "fallback").expect("the file loads");
+    explicit.set_piece_weights([Vec::new(), Vec::new()], [Vec::new(), Vec::new()]);
+    let mut copy = start.clone();
+    let default = search::search(&mut copy, explicit.as_ref(), Limits::depth(4));
+
+    let best = base.best.expect("a legal move");
+    assert_eq!(
+        (base.best, base.score, base.depth, base.nodes, base.pv),
+        (
+            default.best,
+            default.score,
+            default.depth,
+            default.nodes,
+            default.pv
+        ),
+        "a file with no piece rows must search exactly like the default tables"
+    );
+
+    let mut probe = start.clone();
+    assert_eq!(
+        eval::play_bonus(&mut probe, plain.as_ref(), best),
+        0,
+        "a file with no piece row must add no play bonus"
+    );
+    assert_eq!(
+        probe.fen(plain.variant()),
+        start.fen(plain.variant()),
+        "the play-bonus fast path must not touch the position"
+    );
+}
+
+#[test]
 fn every_builtin_starts_neutral_and_honours_new_weights() {
     let eval_weights = EvalWeights {
         tempo: 33,
@@ -1030,6 +1089,40 @@ fn bad_play_values_fail_at_load() {
     .err()
     .expect("a duplicate [play] section is rejected");
     assert!(duplicate.contains("duplicate section"), "{duplicate}");
+}
+
+#[test]
+fn variant_file_piece_rows_validate_like_play_keys() {
+    for (section, key) in [
+        ("[play.pieces]\npawn = 501\n", "pawn"),
+        ("[eval.pieces]\nrook = -501\n", "rook"),
+    ] {
+        let text = format!("{FILE}\n{section}");
+        let err = variant_file::parse(&text, "x")
+            .err()
+            .expect("the row is out of range");
+        assert!(err.contains("line "), "{err}");
+        assert!(
+            err.contains(&format!("{key} must be between -500 and 500")),
+            "{err}"
+        );
+    }
+
+    let text = format!("{FILE}\n[play.pieces]\npawn = 1\nPawn = 2\n");
+    let err = variant_file::parse(&text, "x")
+        .err()
+        .expect("one name in two cases is one piece");
+    assert!(err.contains("duplicate piece weight"), "{err}");
+
+    let text = format!("{FILE}\n[play.pieces]\ngriffin = 1\n");
+    let err = variant_file::parse(&text, "x")
+        .err()
+        .expect("griffin is not in the file");
+    assert!(err.contains("unknown piece \"griffin\""), "{err}");
+    assert!(
+        err.contains("[play.pieces]") && err.contains("line "),
+        "{err}"
+    );
 }
 
 /// One of the three non-capture play knobs and the positions that make its move available.
