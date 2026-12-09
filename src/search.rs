@@ -854,6 +854,10 @@ impl<'a> Searcher<'a> {
     /// search first (PVS) and only a move that beats `alpha` is re-searched with the open
     /// window. With an aspiration window the score can be a bound; the caller widens until it
     /// fits, so the final score is exact.
+    ///
+    /// A play weight adds a per-move bonus here, so the root maximises `score + bonus`: the
+    /// window is shifted by the bonus to keep the pruning sound, and the returned score is in
+    /// the same biased scale, so a configured bonus shows up in the reported score too.
     fn root_search(
         &mut self,
         root_moves: &mut [Move],
@@ -866,13 +870,18 @@ impl<'a> Searcher<'a> {
         let mut best_score = -INF;
         root_moves.sort_by_key(|mv| if *mv == previous_best { 0 } else { 1 });
         for (i, &mv) in root_moves.iter().enumerate() {
+            // The configured play weights are a centipawn preference for this move's kind.
+            let bonus = crate::eval::play_bonus(&mut *self.pos, self.rules, mv);
+            // `alpha` and `beta` are in the biased scale; the child search subtracts this
+            // move's bonus to search the real position.
+            let (alpha_v, beta_v) = (alpha - bonus, beta - bonus);
             self.pos.make(mv, self.v);
             let score = if i == 0 {
-                -self.negamax(depth - 1, -beta, -alpha, 1)
+                -self.negamax(depth - 1, -beta_v, -alpha_v, 1)
             } else {
-                let zero = -self.negamax(depth - 1, -alpha - 1, -alpha, 1);
-                if zero > alpha && !self.stop {
-                    -self.negamax(depth - 1, -beta, -alpha, 1)
+                let zero = -self.negamax(depth - 1, -alpha_v - 1, -alpha_v, 1);
+                if zero > alpha_v && !self.stop {
+                    -self.negamax(depth - 1, -beta_v, -alpha_v, 1)
                 } else {
                     zero
                 }
@@ -881,6 +890,7 @@ impl<'a> Searcher<'a> {
             if self.stop {
                 break;
             }
+            let score = score + bonus;
             if score > best_score {
                 best_score = score;
                 best = mv;

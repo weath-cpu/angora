@@ -1,8 +1,9 @@
-//! UCI adapter for the orthodox variant: speak the protocol as an engine, and drive a
-//! foreign engine in matches.
+//! UCI adapter: speak the protocol as an engine, and drive a foreign engine in matches.
 //!
 //! The server is the usual command loop (`uci`, `isready`, `position`, `go`, `quit`);
-//! the client spawns a foreign process (`--engine CMD`) and asks it for a move. Moves are
+//! the client spawns a foreign process (`--engine CMD`) and asks it for a move. The rule set
+//! is a `UCI_Variant` option over the built-ins, so a match between this engine and a copy of
+//! itself can be played in any variant, not only the one this server was started in. Moves are
 //! coordinate strings (`e2e4`, `e7e8q`), so a promotion carries its piece letter. A malformed
 //! `position` is reported with `info string` and the previous position is kept; it does not
 //! terminate the server.
@@ -10,13 +11,14 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::board::{Move, Position};
+use crate::eval::{EvalWeights, PlayWeights};
 use crate::movegen;
 use crate::piece::Side;
-use crate::rules::GameRules;
+use crate::rules::{self, GameRules};
 use crate::search::{self, Limits, SearchResult};
 use crate::variant::Variant;
 
@@ -52,9 +54,33 @@ pub fn move_text(pos: &Position, v: &Variant, mv: Move) -> String {
         pos.geom.algebraic(mv.to())
     );
     if mv.is_promotion() {
-        text.push(v.piece(pos.turn, mv.promo()).sym.to_ascii_lowercase());
+        text.push(promotion_letter(v, pos.turn, mv.promo()));
     }
     text
+}
+
+/// The letter a promotion to `kind` carries on the UCI wire.
+///
+/// A variant whose promoted king is a separate non-royal kind (antichess) writes it as `k`,
+/// which is how Fairy-Stockfish spells "promotion to king": the royal kind itself is never a
+/// promotion target, so the letter is not ambiguous, and a match or GUI can name the move the
+/// same way on both sides. Every other promotion keeps the piece's own symbol.
+pub fn promotion_letter(v: &Variant, side: Side, kind: u8) -> char {
+    let spec = v.piece(side, kind);
+    let sym = spec.sym.to_ascii_lowercase();
+    if spec.royal {
+        return sym;
+    }
+    let royal = v.pieces[side.idx()]
+        .iter()
+        .position(|piece| piece.royal)
+        .map(|index| index as u8);
+    if let Some(royal) = royal {
+        if v.piece(side, royal).atoms == spec.atoms {
+            return 'k';
+        }
+    }
+    sym
 }
 
 /// Parse a UCI move for `pos` from the legal moves in `legal`.
@@ -99,10 +125,7 @@ pub fn parse_move(v: &Variant, pos: &Position, legal: &[Move], text: &str) -> Op
         }
         match promo {
             Some(ch) => {
-                mv.is_promotion()
-                    && v.piece(pos.turn, mv.promo())
-                        .sym
-                        .eq_ignore_ascii_case(&(ch as char))
+                mv.is_promotion() && promotion_letter(v, pos.turn, mv.promo()) == (ch as char)
             }
             None => !mv.is_promotion(),
         }
@@ -139,14 +162,110 @@ fn info_text(pos: &Position, v: &Variant, result: &SearchResult) -> String {
     line
 }
 
+/// The `option name ...` lines for the `uci` handshake: the variant selector, then every
+/// weight a GUI may tune, so a client discovers both in the handshake instead of editing a
+/// variant file.
+///
+/// `UCI_Variant` lists the built-in rule sets by name and defaults to the one this server
+/// started in, so a GUI or a match can put this engine in the same variant as its opponent;
+/// `setoption` accepts exactly these values, case-insensitively. The weights' names, defaults
+/// and ranges come from the weight tables, the same ones a variant file validates against.
+pub fn option_lines(variant: &str) -> Vec<String> {
+    let mut variant_line = format!("option name UCI_Variant type combo default {variant}");
+    for name in variant_names() {
+        variant_line.push_str(&format!(" var {name}"));
+    }
+    let mut out = vec![variant_line];
+    let eval = EvalWeights::default();
+    let play = PlayWeights::default();
+    for &(key, low, high) in EvalWeights::KEYS {
+        out.push(format!(
+            "option name Eval {key} type spin default {} min {low} max {high}",
+            eval.get(key).expect("KEYS lists only known weights")
+        ));
+    }
+    for &(key, low, high) in PlayWeights::KEYS {
+        out.push(format!(
+            "option name Play {key} type spin default {} min {low} max {high}",
+            play.get(key).expect("KEYS lists only known weights")
+        ));
+    }
+    out
+}
+
+/// Every value the `UCI_Variant` option accepts: the built-in rule sets' names.
+pub fn variant_names() -> Vec<String> {
+    rules::builtins()
+        .into_iter()
+        .map(|rules| rules.name().to_string())
+        .collect()
+}
+
+/// Apply one `setoption` command to `rules`.
+///
+/// `name UCI_Variant value <built-in>` returns the new rule set, which the caller swaps in so
+/// the server can start that variant's position; `name Eval <key>` and `name Play <key>` write
+/// one weight into `rules` and return `None`. Unknown options, unknown keys, unknown variants
+/// and out-of-range values are errors, never silent no-ops.
+pub fn apply_option(
+    rules: &mut dyn GameRules,
+    tokens: &[&str],
+) -> Result<Option<Box<dyn GameRules>>, String> {
+    let name_at = tokens
+        .iter()
+        .position(|token| *token == "name")
+        .ok_or("setoption needs `name`")?;
+    let value_at = tokens
+        .iter()
+        .position(|token| *token == "value")
+        .ok_or("setoption needs `value`")?;
+    if name_at >= value_at {
+        return Err("setoption needs a name before its value".into());
+    }
+    let name = tokens[name_at + 1..value_at].join(" ");
+    let text = tokens[value_at + 1..].join(" ");
+    if name == "UCI_Variant" {
+        return match rules::builtins()
+            .into_iter()
+            .find(|candidate| candidate.name().eq_ignore_ascii_case(&text))
+        {
+            Some(new_rules) => Ok(Some(new_rules)),
+            None => Err(format!(
+                "unknown UCI_Variant {text:?} (known: {})",
+                variant_names().join(", ")
+            )),
+        };
+    }
+    let value: i64 = text
+        .parse()
+        .map_err(|_| format!("setoption {name:?} needs an integer value, got {text:?}"))?;
+    let mut eval = rules.variant().weights;
+    let mut play = rules.variant().play;
+    match name.split_once(' ') {
+        Some(("Eval", key)) => eval.set(key, value)?,
+        Some(("Play", key)) => play.set(key, value)?,
+        _ => return Err(format!("unknown option {name:?}")),
+    }
+    rules.set_weights(eval, play);
+    Ok(None)
+}
+
 /// Serve UCI on stdin/stdout until `quit` (or end of input).
 ///
 /// A search runs on a scoped worker so the command loop keeps reading while it
 /// searches. That is what makes `stop` useful, and it also lets `isready` answer
-/// during a search. `go` starts one search at a time; a new `go` or `quit` stops
-/// and joins the previous worker before returning or starting another.
-pub fn serve(rules: &dyn GameRules) -> Result<(), String> {
-    let mut pos = rules.start_position();
+/// during a search. `go` starts one search at a time; a new `go`, `setoption` or `quit` stops
+/// and joins the previous worker before it changes or reads anything.
+pub fn serve(rules: Box<dyn GameRules>) -> Result<(), String> {
+    // `setoption` retunes the engine, so the rules live behind a lock: a search holds it for
+    // its own lifetime and therefore never sees a weight or variant change under it. The box
+    // is swappable because `UCI_Variant` replaces the whole rule set, not just its weights.
+    let rules: Arc<Mutex<Box<dyn GameRules>>> = Arc::new(Mutex::new(rules));
+    let mut pos = rules.lock().unwrap().start_position();
+    let options = {
+        let rules = rules.lock().unwrap();
+        option_lines(rules.name())
+    };
     let stdin = std::io::stdin();
     std::thread::scope(|scope| -> Result<(), String> {
         let mut running: Option<(std::thread::ScopedJoinHandle<'_, ()>, Arc<AtomicBool>)> = None;
@@ -160,12 +279,16 @@ pub fn serve(rules: &dyn GameRules) -> Result<(), String> {
                 "uci" => {
                     emit(format_args!("id name angora {}", crate::VERSION));
                     emit("id author the angora authors");
+                    for line in &options {
+                        emit(line);
+                    }
                     emit("uciok");
                 }
                 "isready" => emit("readyok"),
-                "ucinewgame" => pos = rules.start_position(),
+                "ucinewgame" => pos = rules.lock().unwrap().start_position(),
                 "position" => {
-                    if let Err(message) = apply_position(rules, &mut pos, &tokens[1..]) {
+                    let rules = rules.lock().unwrap();
+                    if let Err(message) = apply_position(&**rules, &mut pos, &tokens[1..]) {
                         emit(format_args!("info string position error: {message}"));
                     }
                 }
@@ -179,8 +302,11 @@ pub fn serve(rules: &dyn GameRules) -> Result<(), String> {
                     let thread_stop = Arc::clone(&stop);
                     let mut search_pos = pos.clone();
                     let info_pos = search_pos.clone();
-                    let variant = rules.variant();
+                    let rules = Arc::clone(&rules);
                     let handle = scope.spawn(move || {
+                        let guard = rules.lock().unwrap();
+                        let rules: &dyn GameRules = &**guard;
+                        let variant = rules.variant();
                         let mut info = |result: &SearchResult| {
                             emit(info_text(&info_pos, variant, result));
                         };
@@ -214,7 +340,28 @@ pub fn serve(rules: &dyn GameRules) -> Result<(), String> {
                     }
                     break;
                 }
-                "setoption" | "ponderhit" | "debug" => {}
+                "setoption" => {
+                    if let Some((handle, stop)) = running.take() {
+                        stop.store(true, Ordering::Relaxed);
+                        let _ = handle.join();
+                    }
+                    let mut guard = rules.lock().unwrap();
+                    match apply_option(&mut **guard, &tokens[1..]) {
+                        // A variant switch is a new game: the old position and the old weights
+                        // belong to the variant just left, so the server starts the new one
+                        // from its own start position and defaults. A GUI follows with
+                        // `ucinewgame`; a match sends `position` before every move anyway.
+                        Ok(Some(new_rules)) => {
+                            pos = new_rules.start_position();
+                            *guard = new_rules;
+                        }
+                        Ok(None) => {}
+                        Err(message) => {
+                            emit(format_args!("info string setoption error: {message}"))
+                        }
+                    }
+                }
+                "ponderhit" | "debug" => {}
                 other => eprintln!("unknown UCI command {other:?}"),
             }
         }

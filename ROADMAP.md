@@ -48,7 +48,18 @@ would have to be rebuilt, not tuned, for any of these; Angora should handle all 
 | 1 | Double pawn push / en passant as variant data | **done** |
 | 2 | Alpha–beta with PVS, TT, quiescence, move ordering | **done** |
 | 3 | Perft suite for orthodox chess + make/unmake invariants | **done** |
-| 4 | Built-in variants: Orthodox, Capablanca, Petit (5×5), Cannons, Maharaja, Predator | **done** |
+| 4 | Built-in variants: Orthodox, Capablanca, Petit (5×5), Cannons, Maharaja, Predator, King of the Hill, Atomic, Duck, Three-check, Antichess | **done** |
+| 4 | Cross-variant contract tests: perft ≡ divide, perft(1) ≡ legal list, weighted random walk | **landed** |
+| 4 | Rule features behind variant data: exploding captures (`Variant::explode_captures`), a duck phase (`Variant::duck_kind` + `Position::duck_pending`) | **done** |
+| 4 | Atomic chess audited against Fairy-Stockfish: the capturing pawn explodes too, check applies (a capture that explodes the enemy king stays legal), kings may touch, and perft is pinned to 20 / 400 / 8,902 / 197,326 / 4,864,979 | **done** |
+| 4 | Duck chess: a mating piece move ends the game before the placement, a placement may not land on an occupied square, and both variants have a full self-play game that reaches a terminal position with no illegal move | **done** |
+| 4 | Evaluation weights as variant data (`EvalWeights`, `[eval]` section) | **done** |
+| 4 | Play weights as variant data (`PlayWeights`, `[play]` section); seeded tests show each knob raising its own frequency, and every weight is a UCI `setoption`. Style knobs `develop` (opening), `check` (attacking) and `sacrifice` (giving material) join them, and every play key accepts `-500..=500` so a kind of move can be pushed down too | **done** |
+| 4 | Antichess: compulsory captures, capturable king, promotion to a king-move piece; perft pinned to Fairy-Stockfish's own suite (153,299 / 3 / 2,557) | **done** |
+| 4 | Antichess giveaway evaluator: material as a liability, a thinness table for an almost empty army, and a cost for the forced captures the side to move would have to make; +63 elo over the negated ordinary score in 1,000 equal-depth self-play games, no measurable change against Fairy-Stockfish (the gap there is search, not the score) | **done** |
+| 4 | Three-check: a per-side check count in `Position` (hashed only when non-zero, in the FEN, unwound by `unmake`), `WinReason::ThreeCheck` ahead of the ordinary outcomes, orthodox move generation and perft (20 / 400 / 8 902) pinned | **done** |
+| 4 | Weight files: the `[eval]`/`[play]` sections without a board, merged file over file and applied with `--weights` from `play`/`uci`/`match` (both sides of a match); `angora weights` prints or writes the combined table | **done** |
+| 4 | Remaining variants from the plan: Horde (pawn army with no king, an extermination win), Chess960 (`rnbbqknr` with king-to-rook castling and X-FEN/Shredder rights), Berolina (diagonal-stepping pawns); perft against Fairy-Stockfish's published rows (horde 8/128/1 274/23 310 for the start plus four depth-4 positions, berolina 1 047/46 643/1 983 with an engine-derived 30/900/28 328 start), and 20/400/8 984 for chess960, each with a self-play game | **done** (`tests/horde.rs`, `tests/chess960.rs`, `tests/berolina.rs`) |
 | 5 | Evaluation & ordering: mobility, king safety, pawn structure, SEE (pin-aware), hand-set weights | **done** |
 | 5 | Search strength: null move, LMR, aspiration windows; thresholds retested, guards fixed | **done** |
 | 6 | Strength harness: self-play + reference + timed matches, tactical suite, loss replay, elo estimate | **landed** |
@@ -385,10 +396,10 @@ Also landed:
   `angora match --engine-tuning aggressive` reproduces that comparison, and the same seed
   and openings replayed every game line identically. Two correctness guards were fixed: checking quiet moves are
   no longer reduced, and `has_non_pawn_material` no longer counts a king, so king-and-pawns
-  endings cannot take the null move. The final suite is start 34,681/score 10/`e2e4`, pawn
-  ending 4,603/10/`e1d1`, Kiwipete 51,392/−6/`e2a6`, position 4 20,961/−489/`c4c5`, and
-  knight-fork 2,241/342/`e6c7`. The fixed self-play baseline in `tests/matches.rs` was
-  deliberately re-baselined. Historical measurements from the older tuning sweeps follow.
+  endings cannot take the null move. The final suite, re-measured after the single
+  en-passant rule, is start 33,405/score 10/`e2e4`, pawn ending 4,603/10/`e1d1`, Kiwipete
+  51,386/−6/`e2a6`, position 4 20,961/−489/`c4c5`, and knight-fork 2,241/342/`e6c7`. The fixed
+  self-play baseline in `tests/matches.rs` was deliberately re-baselined. Historical measurements from the older tuning sweeps follow.
 
 - **Null-move, LMR and aspiration thresholds (original tuning, reverted)**: three interleaved A/B
   sweeps in one binary (env switches, then removed) picked `NULL_MOVE_MIN_DEPTH = 2`,
@@ -906,6 +917,7 @@ stale and the non-saturated control to move is the 1600 row, not a confirmed 137
    error bar and `NULL_MOVE_MIN_DEPTH = 3`, `NULL_MOVE_DIV = 6`, `LMR_MIN_DEPTH = 3`,
    `LMR_FULL_MOVES = 3` and `LMR_STEP = 3` stand. The review did find two
    guard bugs: checking quiet moves were reduced, and the null material guard counted kings,
-   so king-and-pawn endings passed. Both are fixed and tested; the depth-6 tree is now 34,681
+   so king-and-pawn endings passed. Both are fixed and tested; the depth-6 tree was 34,681
    nodes with the same score (10) and move (`e2e4`), and the fixed self-play baseline has
-   been re-baselined. Kept.
+   been re-baselined. (The single en-passant rule later took the tree to 33,405 nodes, same
+   score and move.) Kept.

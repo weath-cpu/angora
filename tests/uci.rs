@@ -375,3 +375,272 @@ fn a_foreign_engine_gets_a_node_limit() {
     let _ = std::fs::remove_file(script);
     let _ = std::fs::remove_file(out);
 }
+
+/// Send one command without waiting for output.
+fn send(stdin: &mut ChildStdin, command: &str) {
+    writeln!(stdin, "{command}").unwrap();
+    stdin.flush().unwrap();
+}
+
+/// Send one `go` command and collect output lines up to the `bestmove` that ends the search.
+fn go(rx: &mpsc::Receiver<String>, stdin: &mut ChildStdin, command: &str) -> Vec<String> {
+    writeln!(stdin, "{command}").unwrap();
+    stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut lines = Vec::new();
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => {
+                let done = line.starts_with("bestmove ");
+                lines.push(line);
+                if done {
+                    return lines;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    panic!("no bestmove for {command:?}: {lines:?}");
+}
+
+/// Wait for the next line that starts with `prefix`, and return it.
+fn expect_line(rx: &mpsc::Receiver<String>, prefix: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
+            if line.starts_with(prefix) {
+                return line;
+            }
+        }
+    }
+    panic!("no line starting with {prefix:?}");
+}
+
+fn bestmove(lines: &[String]) -> String {
+    lines
+        .iter()
+        .find_map(|line| line.strip_prefix("bestmove ").map(str::to_string))
+        .unwrap_or_else(|| panic!("no bestmove in {lines:?}"))
+}
+
+/// The reported score of the last completed depth.
+fn score(lines: &[String]) -> i32 {
+    lines
+        .iter()
+        .rev()
+        .find_map(|line| {
+            let rest = line.split(" score cp ").nth(1)?;
+            rest.split_whitespace().next()?.parse().ok()
+        })
+        .unwrap_or_else(|| panic!("no score cp in {lines:?}"))
+}
+
+#[test]
+fn uci_variant_switches_the_rules() {
+    let (mut child, mut stdin) = spawn_server();
+    let stdout = child.stdout.take().unwrap();
+    let (rx, reader) = spawn_output_reader(stdout);
+
+    // The handshake advertises the built-in rule sets, defaulting to the one the server was
+    // started in, so a match can put both sides in the same variant.
+    writeln!(stdin, "uci").unwrap();
+    stdin.flush().unwrap();
+    let mut variant_line = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let line = rx
+            .recv_timeout(Duration::from_millis(100))
+            .expect("handshake");
+        if line == "uciok" {
+            break;
+        }
+        if line.starts_with("option name UCI_Variant ") {
+            variant_line = Some(line);
+        }
+    }
+    let variant_line = variant_line.expect("a UCI_Variant option");
+    assert!(
+        variant_line.starts_with("option name UCI_Variant type combo default orthodox"),
+        "{variant_line}"
+    );
+    for name in angora::uci::variant_names() {
+        assert!(
+            variant_line.contains(&format!(" var {name}")),
+            "{variant_line} does not offer {name}"
+        );
+    }
+
+    // A king may take the undefended rook beside it in orthodox chess, which is exactly the
+    // capture atomic forbids. The same position must answer differently once the variant
+    // changed, and the atomic answer must be legal under atomic's own rules.
+    let next_to_a_rook = "4k3/8/8/8/8/8/3r4/4K3 w - - 0 1";
+    send(&mut stdin, &format!("position fen {next_to_a_rook}"));
+    let orthodox = go(&rx, &mut stdin, "go depth 2");
+    assert_eq!(bestmove(&orthodox), "e1d2", "{orthodox:?}");
+
+    writeln!(stdin, "setoption name UCI_Variant value atomic").unwrap();
+    stdin.flush().unwrap();
+    send(&mut stdin, &format!("position fen {next_to_a_rook}"));
+    let atomic = go(&rx, &mut stdin, "go depth 2");
+    let mv = bestmove(&atomic);
+    assert_ne!(mv, "e1d2", "a king never captures in atomic: {atomic:?}");
+    let rules = rules::find("atomic").expect("atomic is a built-in");
+    let pos = rules.position(next_to_a_rook).expect("valid FEN");
+    let mut legal = Vec::new();
+    movegen::generate_legal_into(&mut pos.clone(), rules.as_ref(), &mut legal);
+    assert!(
+        uci::parse_move(rules.variant(), &pos, &legal, &mv).is_some(),
+        "{mv} is not legal in atomic: {atomic:?}"
+    );
+
+    // A value that is not a built-in is reported and leaves the current variant in place.
+    writeln!(stdin, "setoption name UCI_Variant value nosuchvariant").unwrap();
+    stdin.flush().unwrap();
+    let error = expect_line(&rx, "info string setoption error:");
+    assert!(error.contains("unknown UCI_Variant"), "{error}");
+    send(&mut stdin, &format!("position fen {next_to_a_rook}"));
+    let still = go(&rx, &mut stdin, "go depth 1");
+    assert_ne!(
+        bestmove(&still),
+        "e1d2",
+        "the failed switch changed nothing: {still:?}"
+    );
+
+    writeln!(stdin, "quit").unwrap();
+    drop(stdin);
+    let status = wait_for_child(child, Duration::from_secs(3));
+    assert!(status.success(), "the server failed after a variant switch");
+    reader.join().unwrap();
+}
+
+#[test]
+fn a_gui_tunes_the_weights_with_setoption() {
+    let (mut child, mut stdin) = spawn_server();
+    let stdout = child.stdout.take().unwrap();
+    let (rx, reader) = spawn_output_reader(stdout);
+
+    // The handshake must advertise every weight as a spin option with its real range.
+    writeln!(stdin, "uci").unwrap();
+    stdin.flush().unwrap();
+    let mut options = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let line = rx
+            .recv_timeout(Duration::from_millis(100))
+            .expect("handshake");
+        if line == "uciok" {
+            break;
+        }
+        if line.starts_with("option name ") {
+            options.push(line);
+        }
+    }
+    assert!(
+        options
+            .iter()
+            .any(|line| line == "option name Play capture type spin default 0 min -500 max 500"),
+        "{options:?}"
+    );
+    assert!(
+        options
+            .iter()
+            .any(|line| line == "option name Eval tempo type spin default 10 min -1000 max 1000"),
+        "{options:?}"
+    );
+    assert_eq!(
+        options.len(),
+        1 + angora::eval::EvalWeights::KEYS.len() + angora::eval::PlayWeights::KEYS.len(),
+        "the variant selector plus every weight is tunable: {options:?}"
+    );
+
+    // A rook can take a defended pawn; the shipped weights decline it, and a capture weight
+    // ordered over the wire takes it.
+    let sacrifice = "position fen 4k3/8/2p5/3p4/8/8/8/3RK3 w - - 0 1";
+    send(&mut stdin, sacrifice);
+    let plain = go(&rx, &mut stdin, "go depth 1");
+    assert_eq!(bestmove(&plain), "d1d4", "{plain:?}");
+
+    writeln!(stdin, "setoption name Play capture value 400").unwrap();
+    stdin.flush().unwrap();
+    send(&mut stdin, sacrifice);
+    let tuned = go(&rx, &mut stdin, "go depth 1");
+    assert_eq!(bestmove(&tuned), "d1d5", "{tuned:?}");
+
+    writeln!(stdin, "setoption name Play capture value 0").unwrap();
+    stdin.flush().unwrap();
+
+    // An evaluation weight ordered over the wire reaches the search too. Tempo is added for
+    // the side to move once per leaf, so on a quiet position every leaf gains it: two plies
+    // from the root the side to move is the same as at the root and the reported score rises
+    // by exactly the new tempo. The move itself must not change, so this is the weight
+    // talking and not a different line.
+    let quiet = "position fen 4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+    send(&mut stdin, quiet);
+    let before = go(&rx, &mut stdin, "go depth 2");
+    let before_score = score(&before);
+    writeln!(stdin, "setoption name Eval tempo value 210").unwrap();
+    stdin.flush().unwrap();
+    send(&mut stdin, quiet);
+    let after = go(&rx, &mut stdin, "go depth 2");
+    assert_eq!(bestmove(&after), bestmove(&before), "{after:?}");
+    assert_eq!(
+        score(&after) - before_score,
+        200,
+        "the tempo option must reach the search: {before:?} then {after:?}"
+    );
+
+    // A bad option is reported and does not stop the server.
+    writeln!(
+        stdin,
+        "setoption name Play capture value 9999\nsetoption name Nonsense value 1"
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let error = expect_line(&rx, "info string setoption error:");
+    assert!(error.contains("between -500 and 500"), "{error}");
+    let error = expect_line(&rx, "info string setoption error:");
+    assert!(error.contains("unknown option"), "{error}");
+    writeln!(
+        stdin,
+        "setoption name Eval tempo value 10\nsetoption name Play capture value 0"
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    send(&mut stdin, sacrifice);
+    let still = go(&rx, &mut stdin, "go depth 1");
+    assert_eq!(bestmove(&still), "d1d4", "{still:?}");
+
+    writeln!(stdin, "quit").unwrap();
+    drop(stdin);
+    let status = wait_for_child(child, Duration::from_secs(3));
+    assert!(status.success(), "the server failed after setoption");
+    reader.join().unwrap();
+}
+
+#[test]
+fn the_handshake_has_no_per_piece_option() {
+    let lines = uci::option_lines("orthodox");
+    let eval = lines
+        .iter()
+        .filter(|line| line.starts_with("option name Eval "))
+        .count();
+    let play = lines
+        .iter()
+        .filter(|line| line.starts_with("option name Play "))
+        .count();
+    assert_eq!(eval, angora::eval::EvalWeights::KEYS.len());
+    assert_eq!(play, angora::eval::PlayWeights::KEYS.len());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("option name UCI_Variant ")),
+        "the variant selector is still advertised"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.to_ascii_lowercase().contains("piece")),
+        "per-piece keys stay file-only: {lines:?}"
+    );
+}

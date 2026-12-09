@@ -3,6 +3,7 @@
 //! An ultra-flexible chess engine. Boards, armies, piece movements and special moves are data;
 //! anything irregular is a [`rules::GameRules`] hook. The search never knows the variant.
 
+pub mod antichess;
 pub mod board;
 pub mod eval;
 pub mod matches;
@@ -23,6 +24,7 @@ pub mod variant;
 pub mod variant_file;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+pub mod weights;
 
 pub use board::{Geometry, Move, Piece, Position, Sq, NO_SQ};
 pub use piece::{Atom, AtomKind, Cap, PieceSpec, Side};

@@ -238,6 +238,56 @@ pub fn opening_pairs<'a>(fens: &'a [&'a str], offset: usize, games: usize) -> Ve
         .collect()
 }
 
+/// Seeded short random walks from a variant's start position.
+///
+/// A match on a variant without a fixed book would otherwise play one position over and over.
+/// `--openings none` asks for this many distinct starts instead, each reached by a few random
+/// legal moves: every game differs, both sides get a normal opening, and the set is
+/// reproducible from the seed. Walks that reach a decided position are discarded.
+pub fn variant_openings(
+    rules: &dyn GameRules,
+    games: usize,
+    seed: u64,
+    plies: usize,
+) -> Vec<String> {
+    let target = games.div_ceil(2).max(1);
+    let mut state = seed | 1;
+    let mut out: Vec<String> = Vec::new();
+    let mut moves = Vec::new();
+    for _ in 0..target * 40 {
+        if out.len() >= target {
+            break;
+        }
+        let mut pos = rules.start_position();
+        let mut decided = false;
+        for _ in 0..plies {
+            moves.clear();
+            movegen::generate_legal_into(&mut pos, rules, &mut moves);
+            if moves.is_empty() {
+                decided = true;
+                break;
+            }
+            let pick = (next_random(&mut state) % moves.len() as u64) as usize;
+            pos.make(moves[pick], rules.variant());
+            if rules.outcome(&pos).is_some() {
+                decided = true;
+                break;
+            }
+        }
+        if decided {
+            continue;
+        }
+        let fen = pos.fen(rules.variant());
+        if !out.contains(&fen) {
+            out.push(fen);
+        }
+    }
+    if out.is_empty() {
+        out.push(rules.start_fen().to_string());
+    }
+    out
+}
+
 /// Advance a small seeded generator, so random games are reproducible without a
 /// dependency.
 fn next_random(state: &mut u64) -> u64 {

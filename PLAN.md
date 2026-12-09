@@ -9,6 +9,10 @@ wrapper, C ABI, demo, and consumer test are listed at the bottom so they are not
 No reviewed item remains open. The Predator capture-lock correction and external validation
 are complete below; the widen-match work was already complete.
 
+New feature work (more variants, including atomic and duck chess, and evaluation weights as
+data) is planned separately in `docs/variants-and-weights-plan.md`, ordered by impact with the
+execution order at the end.
+
 ## Completed in this review
 
 - **Default-search tuning overhead** — compared HEAD `cc080bc` against its parent `5fb165e`
@@ -65,10 +69,11 @@ are complete below; the widen-match work was already complete.
   settings (minimum depth 3, three full-width moves, step 3) stay.
   Two correctness guards changed behavior instead: a late quiet move that gives check is not
   reduced, and the null-move material guard no longer counts a king as non-pawn material
-  (king-and-pawns endings were incorrectly passing). Tests cover both guards. Final suite:
-  start 34,681 nodes/score 10/`e2e4`, pawn ending 4,603/10/`e1d1`, Kiwipete 51,392/−6/`e2a6`,
-  position 4 20,961/−489/`c4c5`, knight-fork 2,241/342/`e6c7`. The fixed self-play baseline
-  was re-baselined after the guards changed it.
+  (king-and-pawns endings were incorrectly passing). Tests cover both guards. Final suite,
+  re-measured after the single en-passant rule corrected the mobility of a mark no pawn could
+  use: start 33,405 nodes/score 10/`e2e4`, pawn ending 4,603/10/`e1d1`, Kiwipete
+  51,386/−6/`e2a6`, position 4 20,961/−489/`c4c5`, knight-fork 2,241/342/`e6c7`. The fixed
+  self-play baseline was re-baselined after the guards changed it, and again after the rule.
 - **SEE pin modelling** — SEE now rejects a candidate recapture unless the scratch-board
   position after it leaves the mover's royals safe. That test uses the same attack traversal
   as move generation, so slider pins in any direction, hopper pins, and screens uncovered by

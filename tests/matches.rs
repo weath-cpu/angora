@@ -195,14 +195,16 @@ fn elo_estimate_matches_the_score() {
 }
 
 /// The serial output for four self-play games at 2,000 nodes. Re-baselined after the
-/// null-move pawn-ending guard and the LMR check guard changed the deterministic search.
+/// null-move pawn-ending guard, the LMR check guard and the single en-passant rule (an
+/// en-passant mark no pawn can use is no longer a mobility target) changed the deterministic
+/// search.
 const SELF: &str = concat!(
     "match: engine 2000 nodes/move vs itself over 4 games from 2 distinct openings (4 distinct games)\n",
-    "game  1: opening 1 engine as white: draw in 126 plies (Draw(Repetition))\n",
-    "game  2: opening 1 engine as black: draw in 126 plies (Draw(Repetition))\n",
-    "game  3: opening 2 engine as white: draw in 236 plies (Draw(FiftyMove))\n",
-    "game  4: opening 2 engine as black: draw in 236 plies (Draw(FiftyMove))\n",
-            "games 4: 0 wins 4 draws 0 losses, score 50.0% (0.50), elo +0 (95% -301..301)\n",
+    "game  1: opening 1 engine as white: draw in 77 plies (Draw(Repetition))\n",
+    "game  2: opening 1 engine as black: draw in 77 plies (Draw(Repetition))\n",
+    "game  3: opening 2 engine as white: win in 139 plies (Win { winner: White, reason: Checkmate })\n",
+    "game  4: opening 2 engine as black: loss in 139 plies (Win { winner: White, reason: Checkmate })\n",
+            "games 4: 1 wins 2 draws 1 losses, score 50.0% (0.50), elo +0 (95% -301..301)\n",
 );
 
 /// The pre-parallel serial output against the fixed-seed random mover.

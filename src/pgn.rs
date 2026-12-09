@@ -683,12 +683,19 @@ fn write_game(out: &mut String, game: &Game, rules: &dyn GameRules) -> Result<()
     let mut pos = rules.position(&game.start_fen)?;
     let mut line = String::new();
     for (index, &mv) in game.moves.iter().enumerate() {
-        let token = if pos.turn == Side::White {
-            format!("{}. {}", pos.fullmove, san(&pos, rules, mv)?)
-        } else if index == 0 {
-            format!("{}... {}", pos.fullmove, san(&pos, rules, mv)?)
-        } else {
-            san(&pos, rules, mv)?
+        let text = san(&pos, rules, mv)?;
+        // A duck turn is a piece move and a placement, so number the token that opens a turn
+        // and let its placement follow unnumbered; every other variant keeps one number per
+        // move pair, plus one for black when the game starts on black's move.
+        let begins_turn = index == 0
+            || match rules.variant().duck_kind {
+                Some(_) => !pos.duck_pending,
+                None => pos.turn == Side::White,
+            };
+        let token = match (begins_turn, pos.turn) {
+            (false, _) => text,
+            (true, Side::White) => format!("{}. {text}", pos.fullmove),
+            (true, Side::Black) => format!("{}... {text}", pos.fullmove),
         };
         if !line.is_empty() && line.len() + token.len() + 1 > 79 {
             out.push_str(line.trim_end());

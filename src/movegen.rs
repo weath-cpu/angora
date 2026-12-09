@@ -1,6 +1,6 @@
 //! Generic move generation and attack detection for any variant.
 
-use crate::board::{Geometry, Move, Piece, Position, Sq, MOVE_EN_PASSANT};
+use crate::board::{Geometry, Move, Piece, Position, Sq};
 use crate::piece::{Atom, AtomKind, Cap, Side};
 use crate::rules::GameRules;
 use crate::variant::Variant;
@@ -41,8 +41,18 @@ fn steps(dx: i32, dy: i32, ax: i32, ay: i32) -> i32 {
     }
 }
 
-fn is_ep_square(pos: &Position, v: &Variant, piece: Piece, to: Sq) -> bool {
-    v.en_passant && pos.ep == Some(to) && Some(piece.kind) == v.pawn_kinds[piece.side as usize]
+/// The square the position's en-passant rule offers `piece`'s side, if this piece is a pawn.
+///
+/// `Position::ep_capture` is the one rule: it returns the target only when the capture is
+/// real, so a mark that no pawn can use is not a target for move generation, attack maps or
+/// the evaluator's mobility. The piece test keeps a slider's leap or slide onto the marked
+/// square a normal move, which is what it would be.
+fn ep_target(pos: &Position, v: &Variant, side: Side, kind: u8) -> Option<Sq> {
+    match v.pawn_kinds[side.idx()] {
+        Some(pawn) if pawn == kind => pos.ep_capture(v, side),
+        _ => None,
+    }
+    .map(|(target, _)| target)
 }
 
 fn push_normal(pos: &Position, rules: &dyn GameRules, from: Sq, to: Sq, out: &mut Vec<Move>) {
@@ -88,6 +98,7 @@ pub(crate) fn for_each_target_at<F: FnMut(Sq, bool)>(
     let side = piece.side;
     let geo = pos.geom;
     let (x, y) = (x as i32, y as i32);
+    let ep_square = ep_target(pos, v, piece.side(), piece.kind);
 
     match atom.kind {
         AtomKind::Leap => {
@@ -97,7 +108,7 @@ pub(crate) fn for_each_target_at<F: FnMut(Sq, bool)>(
             if !target.is_empty() && target.side == side {
                 return;
             }
-            let ep = target.is_empty() && is_ep_square(pos, v, piece, to) && atom.cap != Cap::Not;
+            let ep = target.is_empty() && atom.cap != Cap::Not && ep_square == Some(to);
             if target.is_empty() && !ep && atom.cap == Cap::Only {
                 return;
             }
@@ -123,7 +134,7 @@ pub(crate) fn for_each_target_at<F: FnMut(Sq, bool)>(
                     break;
                 }
                 if atom.cap != Cap::Only {
-                    f(to, is_ep_square(pos, v, piece, to));
+                    f(to, ep_square == Some(to));
                 }
                 k += 1;
             }
@@ -200,18 +211,24 @@ pub fn generate_pseudo(pos: &Position, rules: &dyn GameRules, out: &mut Vec<Move
         for atom in &spec.atoms {
             gen_atom(pos, rules, v, sq, atom, out);
         }
-        if v.double_push && v.pawn_kinds[s_idx] == Some(piece.kind) {
-            let dir: i32 = if side == Side::White { 1 } else { -1 };
-            if y as i32 == v.pawn_start_rows[s_idx] as i32 {
-                let (x, y) = (x as i32, y as i32);
-                let (y1, y2) = (y + dir, y + 2 * dir);
-                if geo.on(x, y1) && geo.on(x, y2) {
-                    let mid = geo.sq(x as u8, y1 as u8);
-                    let dst = geo.sq(x as u8, y2 as u8);
-                    if pos.squares[mid as usize].is_empty() && pos.squares[dst as usize].is_empty()
-                    {
-                        out.push(Move::normal(sq, dst).with_data(1));
-                    }
+        // The double step is the pawn's own quiet step taken twice, so it is straight ahead
+        // for an orthodox pawn and diagonal for a Berolina one, from any rank the variant
+        // allows.
+        if v.double_push
+            && v.pawn_kinds[s_idx] == Some(piece.kind)
+            && v.double_push_rows[s_idx] & (1u16 << y) != 0
+        {
+            for atom in &spec.atoms {
+                if atom.kind != AtomKind::Leap || atom.cap != Cap::Not || atom.dy.abs() != 1 {
+                    continue;
+                }
+                let (mx, my) = (x as i32 + atom.dx as i32, y as i32 + atom.dy as i32);
+                let (tx, ty) = (x as i32 + 2 * atom.dx as i32, y as i32 + 2 * atom.dy as i32);
+                let (Some(mid), Some(dst)) = (geo.sq_on(mx, my), geo.sq_on(tx, ty)) else {
+                    continue;
+                };
+                if pos.squares[mid as usize].is_empty() && pos.squares[dst as usize].is_empty() {
+                    out.push(Move::normal(sq, dst).with_data(1));
                 }
             }
         }
@@ -339,6 +356,20 @@ pub(crate) fn is_attacked_on(
     from_squares: &[Sq],
     sq: Sq,
 ) -> bool {
+    is_attacked_on_opt(squares, geom, v, from_squares, sq, false)
+}
+
+/// As [`is_attacked_on`], but `skip_royal` leaves out attackers that are royal. A variant whose
+/// king can never capture (atomic chess) uses that for check detection, so two touching kings
+/// are not in check.
+pub(crate) fn is_attacked_on_opt(
+    squares: &[Piece],
+    geom: Geometry,
+    v: &Variant,
+    from_squares: &[Sq],
+    sq: Sq,
+    skip_royal: bool,
+) -> bool {
     for &from in from_squares {
         if from == sq {
             continue;
@@ -348,6 +379,9 @@ pub(crate) fn is_attacked_on(
             continue;
         }
         let spec = &v.pieces[piece.side as usize][piece.kind as usize];
+        if skip_royal && spec.royal {
+            continue;
+        }
         for atom in &spec.atoms {
             if atom.cap == Cap::Not {
                 continue;
@@ -391,16 +425,30 @@ pub(crate) fn royal_attacked_on(
 
 /// Are any of `side`'s royal pieces attacked?
 pub fn in_check(pos: &Position, side: Side, v: &Variant) -> bool {
-    pos.royal_squares(side)
-        .iter()
-        .any(|&sq| is_attacked(pos, sq, side.flip(), v))
+    let by = side.flip();
+    pos.royal_squares(side).iter().any(|&sq| {
+        is_attacked_on_opt(
+            &pos.squares,
+            pos.geom,
+            v,
+            pos.piece_squares(by),
+            sq,
+            // A king that can never capture is not an attacker, so in atomic chess the two
+            // kings may touch without either being in check.
+            v.kings_may_touch,
+        )
+    })
 }
 
 /// Play `mv`, report whether the mover's royals are still safe, then undo it. This is the
 /// one legality test every filter needs, so the make / test / unmake triple lives here once.
 fn leaves_mover_safe(pos: &mut Position, v: &Variant, mover: Side, mv: Move) -> bool {
     pos.make(mv, v);
-    let safe = !in_check(pos, mover, v);
+    // Destroying the opponent's last royal wins on the spot (atomic chess explodes kings), so
+    // such a move is legal even while the mover's own king is attacked — the checking piece
+    // cannot answer a lost king. Another royal loss is just the ordinary capture outcome.
+    let enemy_has_royal = v.pieces[mover.flip().idx()].iter().any(|p| p.royal);
+    let safe = (enemy_has_royal && !pos.has_royal(mover.flip())) || !in_check(pos, mover, v);
     pos.unmake(mv, v);
     safe
 }
@@ -509,15 +557,4 @@ pub fn has_legal_move(pos: &mut Position, rules: &dyn GameRules) -> bool {
 pub fn is_tactical(pos: &Position, mv: Move) -> bool {
     !mv.is_state_change()
         && (mv.is_en_passant() || mv.is_promotion() || !pos.square(mv.to()).is_empty())
-}
-
-/// Square of the pawn captured by an en passant move.
-pub fn en_passant_victim(pos: &Position, mv: Move) -> Option<Sq> {
-    if mv.kind() != MOVE_EN_PASSANT {
-        return None;
-    }
-    let side = pos.turn;
-    let dir: i32 = if side == Side::White { 1 } else { -1 };
-    let (tx, ty) = pos.geom.xy(mv.to());
-    pos.geom.sq_on(tx as i32, ty as i32 - dir)
 }

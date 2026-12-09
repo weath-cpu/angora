@@ -79,6 +79,10 @@ impl GameRules for RemorseRules {
         self.inner.promotions(pos, from, to)
     }
 
+    fn variant_mut(&mut self) -> &mut Variant {
+        self.inner.variant_mut()
+    }
+
     fn move_allowed(&self, pos: &Position, mv: Move) -> bool {
         if mv.is_state_change() {
             // Absolution is the only state change this variant allows: guilt to clean.

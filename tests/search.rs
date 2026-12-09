@@ -40,11 +40,13 @@ fn finds_mate_in_one_at_a_quiescence_leaf() {
 fn depth_six_search_tree_is_unchanged() {
     // The CLI's deterministic depth-6 benchmark. Pin-aware SEE and then the LMR check guard
     // changed the tree deliberately: 34,515 before SEE, 34,443 after SEE, and 34,681 after
-    // checking moves were kept at full width. The score and move are unchanged.
+    // checking moves were kept at full width. The single en-passant rule then removed a
+    // mobility target that no pawn could use, so the tree is 33,405 (the score and move are
+    // unchanged, because the start position marks no en-passant square).
     let rules = rules::find("orthodox").unwrap();
     let mut pos = rules.start_position();
     let result = search::search(&mut pos, rules.as_ref(), Limits::depth(6));
-    assert_eq!(result.nodes, 34_681, "depth-6 node count changed");
+    assert_eq!(result.nodes, 33_405, "depth-6 node count changed");
     assert_eq!(result.score, 10);
     let best = result.best.map(|mv| {
         format!(
@@ -200,6 +202,10 @@ impl GameRules for NoNullMove {
 
     fn allows_null_move(&self) -> bool {
         false
+    }
+
+    fn variant_mut(&mut self) -> &mut angora::Variant {
+        self.0.variant_mut()
     }
 }
 

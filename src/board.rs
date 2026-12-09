@@ -53,6 +53,21 @@ impl Geometry {
         }
     }
 
+    /// The up to eight squares around `sq` that are on the board. Atomic chess uses it for
+    /// an explosion, so the blast and the rule that forbids self-destruction agree.
+    pub fn neighbours(&self, sq: Sq) -> impl Iterator<Item = Sq> + '_ {
+        let (x, y) = self.xy(sq);
+        (-1i32..=1)
+            .flat_map(move |dy| (-1i32..=1).map(move |dx| (dx, dy)))
+            .filter_map(move |(dx, dy)| {
+                if dx == 0 && dy == 0 {
+                    None
+                } else {
+                    self.sq_on(x as i32 + dx, y as i32 + dy)
+                }
+            })
+    }
+
     pub fn x(&self, sq: Sq) -> u8 {
         (sq as usize % self.w as usize) as u8
     }
@@ -268,11 +283,46 @@ pub struct Undo {
     pub moved: Piece,
     pub captured: Piece,
     pub captured_sq: Sq,
+    /// Pieces removed by a capture explosion (atomic chess), at most the eight neighbours.
+    pub blast: [(Sq, Piece); 8],
+    pub blast_len: u8,
+    /// The capturing piece was destroyed by its own explosion.
+    pub mover_destroyed: bool,
+    /// The side that made the move and the duck phase it was in.
+    pub turn: Side,
+    pub duck_pending: bool,
+    /// The check counts before the move (three-check).
+    pub checks: [u8; 2],
     pub ep: Option<Sq>,
+    /// The en-passant victim square before the move, for a diagonal double step.
+    pub ep_victim: Option<Sq>,
     pub castling: [u64; 2],
     pub hash: u64,
     pub halfmove: u16,
     pub fullmove: u32,
+}
+
+impl Undo {
+    fn new(pos: &Position, mv: Move, moved: Piece, captured: Piece, captured_sq: Sq) -> Undo {
+        Undo {
+            mv,
+            moved,
+            captured,
+            captured_sq,
+            blast: [(NO_SQ, Piece::EMPTY); 8],
+            blast_len: 0,
+            mover_destroyed: false,
+            turn: pos.turn,
+            duck_pending: pos.duck_pending,
+            checks: pos.checks,
+            ep: pos.ep,
+            ep_victim: pos.ep_victim,
+            castling: pos.castling,
+            hash: pos.hash,
+            halfmove: pos.halfmove,
+            fullmove: pos.fullmove,
+        }
+    }
 }
 
 /// A game position on a variant's board.
@@ -284,6 +334,11 @@ pub struct Position {
     /// Castling rights as a bitset over `Variant::castlings` indices, per side.
     pub castling: [u64; 2],
     pub ep: Option<Sq>,
+    /// The square of the pawn the en-passant target refers to, when it is not the square the
+    /// orthodox rule implies. A Berolina pawn's double step lands on a diagonal, so the victim
+    /// is that landing square rather than the square behind the target. `None` everywhere
+    /// else, so no other variant's hash or FEN moves.
+    pub ep_victim: Option<Sq>,
     pub halfmove: u16,
     pub fullmove: u32,
     /// Captured pieces held by each side, indexed by piece kind. Only variants with
@@ -299,6 +354,13 @@ pub struct Position {
     /// Royal squares per side, in board order. Maintained by make/unmake so `in_check`
     /// never has to scan the board for kings.
     royals: [Vec<Sq>; 2],
+    /// True while the side to move still owes its duck placement (duck chess only). The turn
+    /// does not pass until the duck has been placed, so this bit is part of the position.
+    pub duck_pending: bool,
+    /// How many checks each side has given, for a variant that wins on a count (three-check).
+    /// Zero everywhere else; hashed and written to the FEN only when the variant counts, so
+    /// every other variant keeps its hashes and its FEN.
+    checks: [u8; 2],
 }
 
 fn zobrist() -> &'static Zobrist {
@@ -312,6 +374,13 @@ struct Zobrist {
     side: u64,
     castle: [[u64; 32]; 2],
     ep: [u64; MAX_SQ],
+    /// Set while a duck-cheese turn still owes its duck placement.
+    duck_pending: u64,
+    /// One key per side per check count, for three-check.
+    checks: [[u64; 8]; 2],
+    /// Set for the landing square of a diagonal double step, whose en-passant victim is not
+    /// the square behind the target.
+    ep_victim: [u64; MAX_SQ],
 }
 
 /// Zobrist key of a square's rule state. Derived rather than tabulated so any state value a
@@ -348,6 +417,9 @@ impl Zobrist {
             side: 0,
             castle: [[0; 32]; 2],
             ep: [0; MAX_SQ],
+            duck_pending: 0,
+            checks: [[0; 8]; 2],
+            ep_victim: [0; MAX_SQ],
         };
         for (pieces, castles) in z.piece.iter_mut().zip(z.castle.iter_mut()) {
             for kind in pieces {
@@ -369,6 +441,20 @@ impl Zobrist {
             for key in side {
                 *key = next();
             }
+        }
+        // The duck-phase key comes last for the same reason: no existing hash moves.
+        z.duck_pending = next();
+        // Check counts follow it, so a three-check position with a different count hashes
+        // differently and no other variant's key moves.
+        for side in &mut z.checks {
+            for key in side {
+                *key = next();
+            }
+        }
+        // The diagonal-double-step victim follows them, and is only hashed where it is set,
+        // so every existing variant keeps exactly the keys it had.
+        for key in &mut z.ep_victim {
+            *key = next();
         }
         z
     }
@@ -409,6 +495,11 @@ pub(crate) fn remove_square(list: &mut Vec<Sq>, sq: Sq) -> bool {
     }
 }
 
+/// Is this piece kind a pawn in any army? Pawns are immune to atomic explosions.
+fn is_pawn_kind(v: &Variant, kind: u8) -> bool {
+    v.pawn_kinds.contains(&Some(kind))
+}
+
 /// The hand kind a captured piece becomes. In a drops variant, a promoted piece is
 /// unpromoted on capture (a promoted queen becomes a pawn); every other piece is itself.
 fn hand_kind(v: &Variant, capturer: Side, captured: Piece) -> u8 {
@@ -428,6 +519,7 @@ impl Position {
             turn: Side::White,
             castling: [0, 0],
             ep: None,
+            ep_victim: None,
             halfmove: 0,
             fullmove: 1,
             hash: 0,
@@ -436,7 +528,14 @@ impl Position {
             pieces: [Vec::new(), Vec::new()],
             royals: [Vec::new(), Vec::new()],
             hands: [[0; 32]; 2],
+            duck_pending: false,
+            checks: [0, 0],
         }
+    }
+
+    /// How many checks `side` has given (three-check variants; zero for every other one).
+    pub fn checks(&self, side: Side) -> u8 {
+        self.checks[side.idx()]
     }
 
     pub fn square(&self, sq: Sq) -> Piece {
@@ -534,6 +633,65 @@ impl Position {
         self.undo.len()
     }
 
+    /// The en-passant capture `side` can really make here: the target square the position
+    /// marks and the enemy pawn that stands on the victim square. `None` when the variant has
+    /// no en passant, the position marks no target, the victim square is off the board, or no
+    /// such pawn stands there.
+    ///
+    /// This is the single en-passant rule, and the only place that names either square: the
+    /// victim is the landing square a diagonal double step recorded, or the orthodox square
+    /// one rank behind the target. Move generation, the legal-move filter, `make`/`unmake`,
+    /// static exchange evaluation and the evaluator's target walk all read it, so a mark that
+    /// no capture can use is invisible to every one of them and a Berolina capture reads
+    /// exactly like an orthodox one.
+    pub fn ep_capture(&self, v: &Variant, side: Side) -> Option<(Sq, Sq)> {
+        if !v.en_passant {
+            return None;
+        }
+        let target = self.ep?;
+        let victim = match self.ep_victim {
+            Some(victim) => victim,
+            None => {
+                let dir: i32 = if side == Side::White { 1 } else { -1 };
+                let (x, y) = self.geom.xy(target);
+                self.geom.sq_on(x as i32, y as i32 - dir)?
+            }
+        };
+        let pawn = self.square(victim);
+        if pawn.is_empty()
+            || pawn.side() != side.flip()
+            || v.pawn_kinds[pawn.side as usize] != Some(pawn.kind)
+        {
+            return None;
+        }
+        Some((target, victim))
+    }
+
+    /// Forget the en-passant target and its victim, keeping the hash in step.
+    fn clear_ep(&mut self) {
+        let z = zobrist();
+        if let Some(ep) = self.ep {
+            self.hash ^= z.ep[ep as usize];
+            self.ep = None;
+        }
+        if let Some(victim) = self.ep_victim {
+            self.hash ^= z.ep_victim[victim as usize];
+            self.ep_victim = None;
+        }
+    }
+
+    /// Record an en-passant target (the square a pawn crossed) and, for a diagonal double
+    /// step, the square the pawn landed on.
+    fn set_ep(&mut self, target: Sq, victim: Option<Sq>) {
+        let z = zobrist();
+        self.ep = Some(target);
+        self.hash ^= z.ep[target as usize];
+        if let Some(victim) = victim {
+            self.ep_victim = Some(victim);
+            self.hash ^= z.ep_victim[victim as usize];
+        }
+    }
+
     fn add_piece(&mut self, piece: Piece, sq: Sq, v: &Variant) {
         if piece.is_empty() {
             return;
@@ -556,6 +714,18 @@ impl Position {
             let found = remove_square(&mut self.royals[s], sq);
             debug_assert!(found, "square {sq} missing from {s}'s royal list");
         }
+    }
+
+    /// Lift whatever stands on `sq`, keeping the square, the hash and the piece lists in
+    /// step. Returns the piece that was there (`Piece::EMPTY` for nothing).
+    fn lift(&mut self, sq: Sq, v: &Variant) -> Piece {
+        let piece = self.squares[sq as usize];
+        if !piece.is_empty() {
+            self.squares[sq as usize] = Piece::EMPTY;
+            self.xor_piece(piece, sq);
+            self.remove_piece(piece, sq, v);
+        }
+        piece
     }
 
     fn xor_piece(&mut self, piece: Piece, sq: Sq) {
@@ -597,8 +767,22 @@ impl Position {
         if let Some(ep) = self.ep {
             h ^= z.ep[ep as usize];
         }
+        if let Some(victim) = self.ep_victim {
+            h ^= z.ep_victim[victim as usize];
+        }
         if self.turn == Side::Black {
             h ^= z.side;
+        }
+        if self.duck_pending {
+            h ^= z.duck_pending;
+        }
+        // A zero count is not hashed, so every position of every other variant keeps exactly
+        // the hash it had before three-check existed.
+        for side in Side::ALL {
+            let count = self.checks[side.idx()];
+            if count != 0 {
+                h ^= z.checks[side.idx()][count as usize];
+            }
         }
         h
     }
@@ -725,23 +909,70 @@ impl Position {
             }
         }
 
+        // The en-passant field is one square (the square a pawn crossed) or, for a variant
+        // whose double step is diagonal, two: the crossed square and the landing square that
+        // holds the pawn to be taken, as the reference format writes them (`c5d6`).
         let ep_field = fields.next().unwrap_or("-");
-        pos.ep = if ep_field == "-" {
-            None
+        if ep_field == "-" {
+            pos.ep = None;
+            pos.ep_victim = None;
         } else {
-            Some(
-                geom.parse_sq(ep_field)
-                    .ok_or_else(|| format!("bad en passant square {ep_field:?}"))?,
-            )
-        };
+            let (target, victim) = if ep_field.len() == 4 {
+                (&ep_field[..2], Some(&ep_field[2..4]))
+            } else {
+                (ep_field, None)
+            };
+            let target = geom
+                .parse_sq(target)
+                .ok_or_else(|| format!("bad en passant square {ep_field:?}"))?;
+            pos.ep = Some(target);
+            pos.ep_victim = match victim {
+                Some(text) => Some(
+                    geom.parse_sq(text)
+                        .ok_or_else(|| format!("bad en passant victim {ep_field:?}"))?,
+                ),
+                None => None,
+            };
+        }
 
         pos.halfmove = fields.next().unwrap_or("0").parse().unwrap_or(0);
         pos.fullmove = fields.next().unwrap_or("1").parse().unwrap_or(1);
 
+        // A three-check position carries each side's count in two trailing fields. A bare
+        // six-field FEN starts both counts at zero, so ordinary positions still load.
+        if let Some(target) = v.checks_to_win {
+            let count = |text: &str, side: Side| -> Result<u8, String> {
+                let count: u8 = text
+                    .parse()
+                    .map_err(|_| format!("bad {side} check count {text:?}"))?;
+                if count > target {
+                    return Err(format!(
+                        "{side} has {count} checks, but {} wins at {target}",
+                        v.name
+                    ));
+                }
+                Ok(count)
+            };
+            match (fields.next(), fields.next()) {
+                (None, _) => {}
+                (Some(white), Some(black)) => {
+                    pos.checks = [count(white, Side::White)?, count(black, Side::Black)?];
+                }
+                (Some(_), None) => {
+                    return Err("a check-count FEN field needs both sides".into());
+                }
+            }
+        }
+
         // An optional seventh field holds captured pieces (the crazyhouse convention):
         // uppercase for White, lowercase for Black, repeated for multiples. Variants without
         // drops keep their old six-field FEN, and a bare `-` is accepted for compatibility.
-        if let Some(pocket) = fields.next() {
+        let pocket_field = if v.duck_kind.is_some() || v.checks_to_win.is_some() {
+            None
+        } else {
+            fields.next()
+        };
+        if let Some(pocket) = pocket_field {
             let pocket = pocket.trim_start_matches('[').trim_end_matches(']');
             if pocket != "-" && !pocket.is_empty() {
                 if !v.drops {
@@ -765,7 +996,12 @@ impl Position {
         // Drop variants can carry a promoted-identity field after the pocket: a
         // comma-separated list of squares whose piece was promoted. Standard FEN has no
         // way to say this, and non-drop variants never see the field.
-        if let Some(promoted) = fields.next() {
+        let promoted_field = if v.duck_kind.is_some() || v.checks_to_win.is_some() {
+            None
+        } else {
+            fields.next()
+        };
+        if let Some(promoted) = promoted_field {
             let promoted = promoted.trim_matches(|c| c == '[' || c == ']');
             if promoted != "-" && !promoted.is_empty() {
                 if !v.drops {
@@ -790,8 +1026,17 @@ impl Position {
                 }
             }
         }
-        // The seven/eight fields above are the complete grammar; do not silently ignore
-        // a malformed FEN that happens to have a valid prefix.
+        // A duck variant carries its phase in one trailing field: `+` means the side to move
+        // still has to place the duck, and a missing or `-` field means it does not.
+        if v.duck_kind.is_some() {
+            match fields.next() {
+                None | Some("-") => {}
+                Some("+") => pos.duck_pending = true,
+                Some(other) => return Err(format!("bad duck phase field {other:?}")),
+            }
+        }
+        // The fields above are the complete grammar; do not silently ignore a malformed FEN
+        // that happens to have a valid prefix.
         if let Some(extra) = fields.next() {
             return Err(format!("unsupported trailing FEN field {extra:?}"));
         }
@@ -858,11 +1103,26 @@ impl Position {
         }
         out.push_str(&castle);
         out.push(' ');
-        match self.ep {
-            Some(ep) => out.push_str(&self.geom.algebraic(ep)),
-            None => out.push('-'),
+        match (self.ep, self.ep_victim) {
+            // A diagonal double step is written as the square crossed plus the landing square,
+            // because the pawn to be taken does not stand on the target's file.
+            (Some(ep), Some(victim)) => {
+                out.push_str(&self.geom.algebraic(ep));
+                out.push_str(&self.geom.algebraic(victim));
+            }
+            (Some(ep), None) => out.push_str(&self.geom.algebraic(ep)),
+            _ => out.push('-'),
         }
         out.push_str(&format!(" {} {}", self.halfmove, self.fullmove));
+        // A counting variant carries each side's count in two trailing fields, so the FEN
+        // names the whole game state and a saved game resumes at the right count.
+        if v.checks_to_win.is_some() {
+            out.push_str(&format!(" {} {}", self.checks[0], self.checks[1]));
+        }
+        // A duck variant whose turn still owes a placement says so in a trailing field.
+        if v.duck_kind.is_some() && self.duck_pending {
+            out.push_str(" +");
+        }
         if v.drops {
             out.push(' ');
             let mut pocket = String::new();
@@ -960,27 +1220,15 @@ impl Position {
             // The acting piece stays; only the target's rule state changes.
             let old = self.square(to);
             debug_assert!(!old.is_empty(), "state change on an empty square");
-            self.undo.push(Undo {
-                mv,
-                moved: self.square(from),
-                captured: old,
-                captured_sq: to,
-                ep: self.ep,
-                castling: self.castling,
-                hash: self.hash,
-                halfmove: self.halfmove,
-                fullmove: self.fullmove,
-            });
+            self.undo
+                .push(Undo::new(self, mv, self.square(from), old, to));
             let z = zobrist();
             let new = old.with_state(mv.new_state());
             self.squares[to as usize] = new;
             self.xor_piece(old, to);
             self.xor_piece(new, to);
             // A rule action is still a move, and en passant lasts exactly one ply.
-            if let Some(ep) = self.ep {
-                self.hash ^= z.ep[ep as usize];
-                self.ep = None;
-            }
+            self.clear_ep();
             if side == Side::Black {
                 self.fullmove += 1;
             }
@@ -1005,41 +1253,54 @@ impl Position {
             self.square(to)
         };
         if mv.is_en_passant() {
-            let dir: i32 = if side == Side::White { 1 } else { -1 };
-            let (tx, ty) = self.geom.xy(to);
-            let csq = self.geom.sq(tx, (ty as i32 - dir) as u8);
-            captured_sq = csq;
-            captured = self.square(csq);
+            // The victim is the pawn the position's en-passant rule names. A move that no
+            // rule offers (an externally built one) keeps the landing square as the fallback.
+            let victim = self
+                .ep_capture(v, side)
+                .map(|(_, victim)| victim)
+                .unwrap_or(to);
+            captured_sq = victim;
+            captured = self.square(victim);
         }
 
-        self.undo.push(Undo {
-            mv,
-            moved,
-            captured,
-            captured_sq,
-            ep: self.ep,
-            castling: self.castling,
-            hash: self.hash,
-            halfmove: self.halfmove,
-            fullmove: self.fullmove,
-        });
+        self.undo
+            .push(Undo::new(self, mv, moved, captured, captured_sq));
 
         let z = zobrist();
 
-        if let Some(ep) = self.ep {
-            self.hash ^= z.ep[ep as usize];
-            self.ep = None;
-        }
+        self.clear_ep();
 
         if !captured.is_empty() {
-            self.squares[captured_sq as usize] = Piece::EMPTY;
-            self.xor_piece(captured, captured_sq);
-            self.remove_piece(captured, captured_sq, v);
+            self.lift(captured_sq, v);
         }
+        // The mover is lifted before any explosion, so the blast only ever walks victims and
+        // a surviving mover is simply put down again on `to`.
         if !moved.is_empty() {
-            self.squares[from as usize] = Piece::EMPTY;
-            self.xor_piece(moved, from);
-            self.remove_piece(moved, from, v);
+            self.lift(from, v);
+        }
+        // Atomic chess: a capture explodes. The captured piece and the capturing piece go,
+        // and so does every non-pawn piece on the eight squares around the capture. Pawns are
+        // immune only as bystanders: a pawn that captures explodes like any other capturer.
+        let mut mover_destroyed = false;
+        if v.explode_captures && !captured.is_empty() {
+            mover_destroyed = !moved.is_empty();
+            let geom = self.geom;
+            let mut blast: [(Sq, Piece); 8] = [(NO_SQ, Piece::EMPTY); 8];
+            let mut len = 0usize;
+            for sq in geom.neighbours(to) {
+                let piece = self.square(sq);
+                if piece.is_empty() || is_pawn_kind(v, piece.kind) {
+                    continue;
+                }
+                self.lift(sq, v);
+                blast[len] = (sq, piece);
+                len += 1;
+            }
+            if let Some(u) = self.undo.last_mut() {
+                u.blast = blast;
+                u.blast_len = len as u8;
+                u.mover_destroyed = mover_destroyed;
+            }
         }
         if mv.is_castle() {
             if let Some(spec) = v.castlings.get(mv.aux() as usize) {
@@ -1072,12 +1333,14 @@ impl Position {
         } else {
             moved.promoted
         };
-        let placed = Piece::new(side, kind)
-            .with_state(state)
-            .with_promoted(promoted);
-        self.squares[to as usize] = placed;
-        self.xor_piece(placed, to);
-        self.add_piece(placed, to, v);
+        if !mover_destroyed {
+            let placed = Piece::new(side, kind)
+                .with_state(state)
+                .with_promoted(promoted);
+            self.squares[to as usize] = placed;
+            self.xor_piece(placed, to);
+            self.add_piece(placed, to, v);
+        }
 
         let rights_before = self.castling;
         for (idx, spec) in v.castlings.iter().enumerate() {
@@ -1098,11 +1361,20 @@ impl Position {
         }
 
         if mv.is_ep_candidate() && v.en_passant {
-            let dir: i32 = if side == Side::White { 1 } else { -1 };
+            // The target is the square the pawn crossed; for a diagonal double step the pawn
+            // to be taken stands on the landing square, which the position records too.
             let (fx, fy) = self.geom.xy(from);
-            let ep_sq = self.geom.sq(fx, (fy as i32 + dir) as u8);
-            self.ep = Some(ep_sq);
-            self.hash ^= z.ep[ep_sq as usize];
+            let (tx, ty) = self.geom.xy(to);
+            let mid = self.geom.sq(
+                ((fx as u16 + tx as u16) / 2) as u8,
+                ((fy as u16 + ty as u16) / 2) as u8,
+            );
+            let crossed_rank = self.geom.xy(mid).1;
+            if v.en_passant_rows[side.idx()] & (1u16 << crossed_rank) != 0 {
+                let straight = (fx as i32 - tx as i32).abs() == 0;
+                let victim = if straight { None } else { Some(to) };
+                self.set_ep(mid, victim);
+            }
         }
 
         if v.drops {
@@ -1124,11 +1396,37 @@ impl Position {
             // A pawn drop is zeroing; a drop of any other piece is just a quiet move.
             self.halfmove = 0;
         }
-        if side == Side::Black {
-            self.fullmove += 1;
+        // Duck chess: a turn is a piece move and then a duck placement, so a piece move only
+        // hands the phase to the duck and the turn passes once the duck has been placed.
+        let turn_passes = match v.duck_kind {
+            Some(duck) => self.duck_pending || kind == duck,
+            None => true,
+        };
+        let duck_pending = !turn_passes;
+        if self.duck_pending != duck_pending {
+            self.duck_pending = duck_pending;
+            self.hash ^= z.duck_pending;
         }
-        self.turn = side.flip();
-        self.hash ^= z.side;
+        if turn_passes {
+            if side == Side::Black {
+                self.fullmove += 1;
+            }
+            self.turn = side.flip();
+            self.hash ^= z.side;
+        }
+        // Three-check: the mover gave check when the side now to move is in check, so it
+        // earns one. The count is position state (hashed above and written to the FEN), and
+        // the rules layer ends the game when it reaches the target.
+        if let Some(target) = v.checks_to_win {
+            if turn_passes && crate::movegen::in_check(self, self.turn, v) {
+                let counter = &mut self.checks[side.idx()];
+                if *counter != 0 {
+                    self.hash ^= z.checks[side.idx()][*counter as usize];
+                }
+                *counter = (*counter + 1).min(target);
+                self.hash ^= z.checks[side.idx()][*counter as usize];
+            }
+        }
 
         self.hashes.push(self.hash);
     }
@@ -1143,9 +1441,12 @@ impl Position {
         let to = mv.to();
 
         if mv.is_state_change() {
-            self.turn = self.turn.flip();
+            self.turn = u.turn;
+            self.duck_pending = u.duck_pending;
+            self.checks = u.checks;
             self.squares[u.captured_sq as usize] = u.captured;
             self.ep = u.ep;
+            self.ep_victim = u.ep_victim;
             self.castling = u.castling;
             self.hash = u.hash;
             self.halfmove = u.halfmove;
@@ -1154,7 +1455,9 @@ impl Position {
             return;
         }
 
-        self.turn = self.turn.flip();
+        self.turn = u.turn;
+        self.duck_pending = u.duck_pending;
+        self.checks = u.checks;
         if v.drops {
             if mv.is_drop() {
                 self.add_hand_raw(self.turn, mv.aux());
@@ -1163,9 +1466,19 @@ impl Position {
                 self.remove_hand_raw(self.turn, hand_kind(v, self.turn, u.captured));
             }
         }
-        let placed = self.square(to);
-        self.squares[to as usize] = Piece::EMPTY;
-        self.remove_piece(placed, to, v);
+        // A castle's rook can land on the king's origin square (Chess960's kingside castle is
+        // king f1->g1 with the rook h1->f1), so the rook has to go home before the king is put
+        // back, or both would claim the same square in the side's piece list.
+        if mv.is_castle() {
+            if let Some(spec) = v.castlings.get(mv.aux() as usize) {
+                let rook = self.lift(spec.rook_to, v);
+                self.squares[spec.rook_from as usize] = rook;
+                self.add_piece(rook, spec.rook_from, v);
+            }
+        }
+        self.lift(to, v);
+        // The mover stood on `from` before the move whether or not its own explosion
+        // destroyed it, so unmake always puts it back there.
         if !mv.is_drop() {
             self.squares[from as usize] = u.moved;
             self.add_piece(u.moved, from, v);
@@ -1174,17 +1487,12 @@ impl Position {
             self.squares[u.captured_sq as usize] = u.captured;
             self.add_piece(u.captured, u.captured_sq, v);
         }
-        if mv.is_castle() {
-            if let Some(spec) = v.castlings.get(mv.aux() as usize) {
-                let (rook_from, rook_to) = (spec.rook_from, spec.rook_to);
-                let rook = self.square(rook_to);
-                self.squares[rook_to as usize] = Piece::EMPTY;
-                self.remove_piece(rook, rook_to, v);
-                self.squares[rook_from as usize] = rook;
-                self.add_piece(rook, rook_from, v);
-            }
+        for &(sq, piece) in u.blast.iter().take(u.blast_len as usize) {
+            self.squares[sq as usize] = piece;
+            self.add_piece(piece, sq, v);
         }
         self.ep = u.ep;
+        self.ep_victim = u.ep_victim;
         self.castling = u.castling;
         self.hash = u.hash;
         self.halfmove = u.halfmove;
@@ -1197,22 +1505,15 @@ impl Position {
     /// The caller has checked that the side to move is not in check, that the opponent will
     /// not be in check either, and that the rules allow a pass.
     pub fn make_null(&mut self) {
-        self.undo.push(Undo {
-            mv: Move::NONE,
-            moved: Piece::EMPTY,
-            captured: Piece::EMPTY,
-            captured_sq: NO_SQ,
-            ep: self.ep,
-            castling: self.castling,
-            hash: self.hash,
-            halfmove: self.halfmove,
-            fullmove: self.fullmove,
-        });
+        self.undo.push(Undo::new(
+            self,
+            Move::NONE,
+            Piece::EMPTY,
+            Piece::EMPTY,
+            NO_SQ,
+        ));
         let z = zobrist();
-        if let Some(ep) = self.ep {
-            self.hash ^= z.ep[ep as usize];
-            self.ep = None;
-        }
+        self.clear_ep();
         if self.turn == Side::Black {
             self.fullmove += 1;
         }
@@ -1230,8 +1531,10 @@ impl Position {
             .expect("unmake_null called without a matching make_null");
         debug_assert_eq!(u.mv, Move::NONE, "unmake_null after a real move");
         debug_assert!(u.moved.is_empty() && u.captured.is_empty());
-        self.turn = self.turn.flip();
+        self.turn = u.turn;
+        self.checks = u.checks;
         self.ep = u.ep;
+        self.ep_victim = u.ep_victim;
         self.castling = u.castling;
         self.hash = u.hash;
         self.halfmove = u.halfmove;

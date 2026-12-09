@@ -25,6 +25,7 @@ fn main() {
         Some("move") => cmd_move(&args[1..]),
         Some("pgn") => cmd_pgn(&args[1..]),
         Some("uci") => cmd_uci(&args[1..]),
+        Some("weights") => cmd_weights(&args[1..]),
         Some("tactics") => cmd_tactics(&args[1..]),
         Some("bench") => cmd_bench(),
         Some("stats") => cmd_stats(&args[1..]),
@@ -44,7 +45,7 @@ fn usage() {
     println!("  angora fen <variant> [fen]      print / round-trip a FEN");
     println!("  angora perft <variant> <depth> [fen]");
     println!("  angora divide <variant> <depth> [fen]");
-    println!("  angora play <variant> [depth] [fen]");
+    println!("  angora play <variant> [depth] [fen] [--weights FILE]  play it at the terminal");
     println!("  angora move <variant> <fen> <moves...>   apply moves and print the result");
     println!("  angora pgn <variant> <file> [--out FILE]  replay and rewrite canonical PGN");
     println!(
@@ -52,13 +53,21 @@ fn usage() {
     );
     println!("  angora bench                    perft suite + search benchmark");
     println!("  angora stats WINS DRAWS LOSSES  score, Elo and 95% interval for a recorded tally");
-    println!("  angora uci [variant]           speak UCI on stdin/stdout");
+    println!("  angora uci [variant] [--weights FILE]  speak UCI on stdin/stdout");
+    println!("  angora weights [variant] [--from FILE]... [--out FILE]");
+    println!(
+        "                                  print (or write) the effective weights, piece rows included;"
+    );
+    println!("                                  --from files merge in order, a later key winning");
+    println!(
+        "  replace any variant with --variant-file FILE; --weights FILE applies a weight file"
+    );
     println!("  angora tactics [--depth D | --movetime MS] [--replay FILE [--reference CMD [--ref-movetime MS]]]");
     println!(
         "                                  run the known tactical suite; replay a match record;"
     );
     println!("                                  --ref-movetime sets the reference clock (default 100 ms)");
-    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-option NAME=VALUE] [--engine-tuning current|aggressive] [--seed N] [--openings default|long] [--opening-offset N] [--threads N] [--save FILE]");
+    println!("  angora match [--games N] [--variant NAME] [--depth D | --movetime MS | --nodes N] [--ref-depth D] [--engine CMD] [--engine-option NAME=VALUE] [--engine-tuning current|aggressive] [--weights FILE]... [--seed N] [--openings default|long|none] [--opening-offset N] [--threads N] [--save FILE]");
     println!(
         "                                  --opening-offset starts a batch at an opening index;"
     );
@@ -103,7 +112,7 @@ fn list_variants() {
         let v = rules.variant();
         let pieces: String = v.pieces[0].iter().skip(1).map(|p| p.sym).collect();
         println!(
-            "{:<12} {}x{}  pieces: {:<8} castlings: {}",
+            "{:<13} {}x{}  pieces: {:<8} castlings: {}",
             rules.name(),
             v.width,
             v.height,
@@ -221,7 +230,9 @@ fn cmd_pgn(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_play(args: &[String]) -> Result<(), String> {
-    let (rules, used) = rules_from_args(args)?;
+    let (weights, args) = take_weights(args)?;
+    let (mut rules, used) = rules_from_args(&args)?;
+    weights.apply(rules.as_mut())?;
     let depth: u32 = match args.get(used) {
         Some(text) => text.parse().map_err(|_| "depth must be a number")?,
         None => 6,
@@ -431,12 +442,87 @@ fn cmd_bench() -> Result<(), String> {
 }
 
 fn cmd_uci(args: &[String]) -> Result<(), String> {
-    let rules = if args.is_empty() {
+    let (weights, args) = take_weights(args)?;
+    let mut rules = if args.is_empty() {
         ruleset("orthodox")?
     } else {
-        rules_from_args(args)?.0
+        rules_from_args(&args)?.0
     };
-    angora::uci::serve(rules.as_ref())
+    weights.apply(rules.as_mut())?;
+    angora::uci::serve(rules)
+}
+
+/// Split repeated `--weights FILE` flags out of an argument list, merging the files in order.
+///
+/// The flag is accepted by the commands where a weight set changes what the engine plays:
+/// `play`, `uci`, and `match`, where it tunes both colours — the built-in side reads the set
+/// from its rules and a foreign side receives the same fixed keys as `setoption`s, the same
+/// protocol path `--engine-option` uses. A foreign side cannot receive a per-piece row, so
+/// `match` rejects such a set instead of tuning one side only.
+fn take_weights(args: &[String]) -> Result<(angora::weights::WeightSet, Vec<String>), String> {
+    let mut set = angora::weights::WeightSet::default();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--weights" {
+            let path = args.get(i + 1).ok_or("--weights needs a file path")?;
+            set.merge(&angora::weights::WeightSet::load(path)?);
+            i += 2;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    Ok((set, rest))
+}
+
+/// `angora weights [variant | --variant-file FILE] [--from FILE]... [--out FILE]`.
+///
+/// The base is the variant's own weights (a variant file's `[eval]`/`[play]` and piece rows
+/// included), then each `--from` file is applied in the order given, so a weight set can be
+/// composed from a shared base and a per-variant delta. The output is a complete table, ready
+/// to be used as `--weights` or pasted into a variant file.
+fn cmd_weights(args: &[String]) -> Result<(), String> {
+    let (rules, used) = if args.first().map(String::as_str) == Some("--variant-file") {
+        rules_from_args(args)?
+    } else if args.first().is_some_and(|arg| !arg.starts_with("--")) {
+        (ruleset(&args[0])?, 1)
+    } else {
+        (ruleset("orthodox")?, 0)
+    };
+    let mut set = angora::weights::WeightSet::default();
+    let mut out = None;
+    let mut i = used;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--from" => {
+                let path = args.get(i + 1).ok_or("--from needs a file path")?;
+                set.merge(&angora::weights::WeightSet::load(path)?);
+            }
+            "--out" => out = Some(args.get(i + 1).ok_or("--out needs a file path")?.clone()),
+            other => return Err(format!("unknown weights flag {other:?}")),
+        }
+        i += 2;
+    }
+    let (eval, play) = set.effective(rules.variant().weights, rules.variant().play)?;
+    // Name-check the piece rows now, so a printed table cannot contain a row that the
+    // variant will refuse when the table is applied.
+    set.piece_weights(rules.variant())?;
+    let (mut eval_pieces, mut play_pieces) = rules.variant().named_piece_weights();
+    for (name, value) in &set.eval_pieces {
+        angora::variant::push_named(&mut eval_pieces, name, *value as i32);
+    }
+    for (name, value) in &set.play_pieces {
+        angora::variant::push_named(&mut play_pieces, name, *value as i32);
+    }
+    let text = angora::weights::to_toml_with_pieces(eval, play, &eval_pieces, &play_pieces);
+    match out {
+        Some(path) => angora::weights::write(&path, &text),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
+    }
 }
 
 fn cmd_tactics(args: &[String]) -> Result<(), String> {
@@ -515,6 +601,8 @@ fn limit_label(limits: Limits) -> String {
 }
 
 fn cmd_match(args: &[String]) -> Result<(), String> {
+    let (weights, args) = take_weights(args)?;
+    let args = &args[..];
     let mut games = 8usize;
     let mut depth = 4u32;
     let mut movetime: Option<u64> = None;
@@ -613,18 +701,54 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
             "unknown engine tuning {engine_tuning:?} (try current or aggressive)"
         ));
     }
-    let predator_eval_opponent = opponent == "baseline";
-    if predator_eval_opponent && variant != "predator" {
-        return Err("--opponent baseline needs --variant predator".into());
+    let baseline_opponent = opponent == "baseline";
+    if baseline_opponent && !matches!(variant, "predator" | "antichess") {
+        return Err("--opponent baseline needs --variant predator or antichess".into());
     }
-    if engine_command.is_some() && predator_eval_opponent {
-        return Err("--opponent baseline is for the built-in Predator engine".into());
+    if engine_command.is_some() && baseline_opponent {
+        return Err("--opponent baseline is for a built-in engine, not a foreign one".into());
     }
-    if engine_command.is_some() && !matches!(variant, "orthodox" | "predator") {
-        return Err("--engine currently requires the orthodox or predator variant".into());
+    if engine_command.is_some() && !matches!(variant, "orthodox" | "predator") && openings != "none"
+    {
+        return Err(
+            "--engine with another variant needs --openings none: the opening book is orthodox"
+                .into(),
+        );
     }
 
-    let rules = ruleset(variant)?;
+    let mut rules = ruleset(variant)?;
+    // A weight set tunes the whole match: the built-in side reads it from the rules it
+    // searches with, and a foreign side gets the same fixed keys as `setoption`s below, so
+    // both colours play the weighted game. This runs after `ruleset`, so it stacks on a
+    // variant file's own weights. A set with per-piece rows is rejected below when a foreign
+    // engine is present.
+    weights.apply(rules.as_mut())?;
+    // A foreign engine cannot receive a piece-named key: its handshake has only the fixed
+    // table, so running the match would tune one side and silently leave the other at the
+    // defaults. Reject the half-tune instead, naming the rows.
+    if engine_command.is_some() {
+        let mut rows: Vec<String> = Vec::new();
+        rows.extend(
+            weights
+                .eval_pieces
+                .iter()
+                .map(|(name, _)| format!("[eval.pieces] {name}")),
+        );
+        rows.extend(
+            weights
+                .play_pieces
+                .iter()
+                .map(|(name, _)| format!("[play.pieces] {name}")),
+        );
+        if !rows.is_empty() {
+            return Err(format!(
+                "--weights cannot tune a foreign engine with per-piece rows: {}; use a built-in \
+                 opponent (self, reference, random or baseline), because a foreign engine has no \
+                 option for a piece name",
+                rows.join(", ")
+            ));
+        }
+    }
     let limits = match nodes {
         Some(nodes) => Limits::nodes(nodes),
         None => match movetime {
@@ -642,6 +766,20 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
             options.push(("Skill Level".to_string(), skill.to_string()));
         }
         options.extend(engine_option_args.iter().cloned());
+        // The weights come last: a variant switch in `--engine-option` resets them, so the
+        // match's set has to be the final word, as it is for the built-in side.
+        options.extend(
+            weights
+                .eval
+                .iter()
+                .map(|(key, value)| (format!("Eval {key}"), value.to_string())),
+        );
+        options.extend(
+            weights
+                .play
+                .iter()
+                .map(|(key, value)| (format!("Play {key}"), value.to_string())),
+        );
         options
     };
     let foreign_limits = match (engine_nodes.or(nodes), movetime) {
@@ -667,7 +805,13 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
             "self" => "itself".to_string(),
             "reference" => format!("the same search at depth {ref_depth}"),
             "random" => "a random mover".to_string(),
-            "baseline" => "Predator's baseline evaluator".to_string(),
+            "baseline" => {
+                if variant == "antichess" {
+                    "antichess's previous evaluator".to_string()
+                } else {
+                    "Predator's baseline evaluator".to_string()
+                }
+            }
             other => {
                 return Err(format!(
                     "unknown opponent {other:?} (try self, reference, random or baseline)"
@@ -676,10 +820,24 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
         },
     };
 
+    // `none` builds starts from the variant itself: the fixed books below are orthodox
+    // positions, so they cannot be played in any other variant, and one start position alone
+    // would repeat the same game for the whole match.
+    let generated: Vec<String> = if openings == "none" {
+        angora::matches::variant_openings(rules.as_ref(), games, seed, 6)
+    } else {
+        Vec::new()
+    };
+    let generated_refs: Vec<&str> = generated.iter().map(String::as_str).collect();
     let list: &[&str] = match openings {
         "default" => &angora::matches::OPENINGS,
         "long" => &angora::matches::LONG_OPENINGS,
-        other => return Err(format!("unknown openings {other:?} (try default or long)")),
+        "none" => &generated_refs,
+        other => {
+            return Err(format!(
+                "unknown openings {other:?} (try default, long or none)"
+            ))
+        }
     };
     // Drop transposed or repeated lines, so the sample cannot be inflated by the opening
     // list itself. Each opening is played from both colours.
@@ -715,6 +873,24 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
         },
     );
 
+    if !weights.is_empty() {
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        println!(
+            "match: --weights applied to both sides ({} eval key{}, {} play key{})",
+            weights.eval.len(),
+            plural(weights.eval.len()),
+            weights.play.len(),
+            plural(weights.play.len()),
+        );
+        if !weights.eval_pieces.is_empty() || !weights.play_pieces.is_empty() {
+            println!(
+                "match: --weights applied the per-piece rows to both sides ({} eval, {} play)",
+                weights.eval_pieces.len(),
+                weights.play_pieces.len(),
+            );
+        }
+    }
+
     let mut record = match &save {
         Some(path) => {
             let mut file =
@@ -748,7 +924,11 @@ fn cmd_match(args: &[String]) -> Result<(), String> {
                 "reference" => angora::matches::Player::Reference(ref_depth),
                 "baseline" => angora::matches::Player::EngineRules {
                     limits,
-                    rules: Box::new(angora::predator::PredatorRules::baseline()),
+                    rules: if variant == "antichess" {
+                        Box::new(angora::antichess::AntichessRules::baseline())
+                    } else {
+                        Box::new(angora::predator::PredatorRules::baseline())
+                    },
                 },
                 _ => angora::matches::Player::Random(seed),
             },

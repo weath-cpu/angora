@@ -209,6 +209,10 @@ impl GameRules for PredatorRules {
         self.inner.promotions(pos, from, to)
     }
 
+    fn variant_mut(&mut self) -> &mut Variant {
+        self.inner.variant_mut()
+    }
+
     fn allows_null_move(&self) -> bool {
         false
     }

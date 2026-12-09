@@ -171,8 +171,15 @@ fn recapture_value(
 /// the landing square, which is where any recapture would happen. The scratch board is a copy,
 /// so the caller's position is never touched.
 pub fn see(pos: &Position, v: &Variant, mv: Move) -> i32 {
+    see_with_rules(pos, v, mv, true)
+}
+
+/// [`see`] with the rule layer's `checks_apply`: a variant where check is not a rule never
+/// treats a pinned piece as unable to recapture, so a capture must not look losing because of
+/// a pin that could not occur there.
+pub fn see_with_rules(pos: &Position, v: &Variant, mv: Move, checks_apply: bool) -> i32 {
     let mut scratch = SeeScratch::default();
-    see_with_scratch(pos, v, mv, &mut scratch, true)
+    see_with_scratch(pos, v, mv, &mut scratch, checks_apply)
 }
 
 /// [`see`] using caller-owned scratch buffers, so a search can reuse one across moves.
@@ -189,9 +196,11 @@ pub(crate) fn see_with_scratch(
         return 0;
     }
     let side = pos.turn;
+    // The victim comes from the position's one en-passant rule, so a Berolina diagonal
+    // double step is valued for the pawn it really took.
     let victim_sq = if mv.is_en_passant() {
-        match movegen::en_passant_victim(pos, mv) {
-            Some(sq) => sq,
+        match pos.ep_capture(v, side) {
+            Some((_, victim)) => victim,
             None => return 0,
         }
     } else {

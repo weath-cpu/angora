@@ -14,7 +14,7 @@
 use angora::board::STATE_CLEAN;
 use angora::movegen;
 use angora::rules::{self, GameRules};
-use angora::{Position, Side, Sq, Variant};
+use angora::{Move, Position, Side, Sq, Variant};
 
 /// SplitMix64: deterministic, dependency-free, good enough to shuffle legal moves.
 struct Rng(u64);
@@ -44,6 +44,10 @@ struct Walk {
     state_changes: usize,
     /// Drop moves that were played.
     drops: usize,
+    /// Promotion moves that were played.
+    promotions: usize,
+    /// Castling moves that were played.
+    castles: usize,
     /// Games that ended in an outcome instead of hitting the ply cap.
     finished: usize,
 }
@@ -94,8 +98,52 @@ fn walk(rules: &dyn GameRules, seed: u64, games: usize, max_plies: usize) -> Wal
     walk_from(rules, rules.start_fen(), seed, games, max_plies)
 }
 
+/// How a walk chooses among the legal moves.
+#[derive(Clone, Copy)]
+enum Pick {
+    /// Every legal move is equally likely.
+    Uniform,
+    /// Captures and promotions are weighted up (castling a little), because those are the
+    /// rare paths a uniform walk almost never reaches.
+    Weighted,
+}
+
+/// A biased pick: captures and promotions exercise the rare paths, so they carry weight.
+fn pick_weighted(rng: &mut Rng, pos: &Position, moves: &[Move]) -> usize {
+    let weights: Vec<u32> = moves
+        .iter()
+        .map(|mv| {
+            let capture = !pos.square(mv.to()).is_empty() || mv.is_en_passant();
+            1 + 7 * u32::from(capture)
+                + 7 * u32::from(mv.is_promotion())
+                + 3 * u32::from(mv.is_castle())
+        })
+        .collect();
+    let total: u32 = weights.iter().sum();
+    let mut roll = (rng.next() % total as u64) as u32;
+    for (i, weight) in weights.iter().enumerate() {
+        if roll < *weight {
+            return i;
+        }
+        roll -= *weight;
+    }
+    moves.len() - 1
+}
+
 /// Play `games` seeded games from `fen` and hold every position to the board invariants.
 fn walk_from(rules: &dyn GameRules, fen: &str, seed: u64, games: usize, max_plies: usize) -> Walk {
+    walk_from_with(rules, fen, seed, games, max_plies, Pick::Uniform)
+}
+
+/// Play `games` seeded games from `fen`, choosing moves with `pick`.
+fn walk_from_with(
+    rules: &dyn GameRules,
+    fen: &str,
+    seed: u64,
+    games: usize,
+    max_plies: usize,
+    pick: Pick,
+) -> Walk {
     let variant = rules.variant();
     let mut rng = Rng(seed);
     let mut walk = Walk::default();
@@ -112,7 +160,10 @@ fn walk_from(rules: &dyn GameRules, fen: &str, seed: u64, games: usize, max_plie
             if moves.is_empty() {
                 break;
             }
-            let mv = moves[rng.pick(moves.len())];
+            let mv = match pick {
+                Pick::Uniform => moves[rng.pick(moves.len())],
+                Pick::Weighted => moves[pick_weighted(&mut rng, &pos, &moves)],
+            };
             let context = format!(
                 "{} game {game} ply {ply} move {}",
                 rules.name(),
@@ -127,6 +178,8 @@ fn walk_from(rules: &dyn GameRules, fen: &str, seed: u64, games: usize, max_plie
             walk.captures += usize::from(pos.last_captured().is_some());
             walk.state_changes += usize::from(mv.is_state_change());
             walk.drops += usize::from(mv.is_drop());
+            walk.promotions += usize::from(mv.is_promotion());
+            walk.castles += usize::from(mv.is_castle());
             if pos.squares.iter().any(|piece| piece.state != STATE_CLEAN) {
                 walk.marked_plies += 1;
             }
@@ -184,6 +237,58 @@ fn describe(pos: &Position, mv: angora::Move) -> String {
         text.push_str(&format!("(state {})", mv.new_state()));
     }
     text
+}
+
+#[test]
+fn weighted_walk_reaches_castles_and_promotions() {
+    // Both start positions are one ply away from the rare move, so the weighting makes the
+    // paths cheap to reach while every ply still gets the hash/list/unmake checks.
+    let castling = walk_from_with(
+        builtin("orthodox").as_ref(),
+        "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1",
+        0xCA57_1208,
+        4,
+        200,
+        Pick::Weighted,
+    );
+    assert!(
+        castling.castles >= 1,
+        "weighted play never castled: {castling:?}"
+    );
+
+    let promoting = walk_from_with(
+        builtin("orthodox").as_ref(),
+        "7k/PPPPPPPP/8/8/8/8/PPPPPPPP/K7 w - - 0 1",
+        0x9A0A_1208,
+        2,
+        100,
+        Pick::Weighted,
+    );
+    assert!(
+        promoting.promotions >= 1,
+        "weighted play never promoted: {promoting:?}"
+    );
+}
+
+#[test]
+fn atomic_self_play_keeps_board_invariants() {
+    // Explosions remove several pieces at once, so the incremental hash, the piece lists and
+    // unmake are the things this walk is really checking.
+    let walk = walk(builtin("atomic").as_ref(), 0xA70C_1208, 6, 1_000);
+    // Atomic games end in an explosion, by the fifty-move rule or by repetition, so the walk
+    // is expected to finish every game rather than to fill the cap.
+    assert_eq!(walk.finished, walk.games, "every game should end: {walk:?}");
+    assert!(walk.plies >= 400, "too few plies: {walk:?}");
+    assert!(walk.captures >= 1, "no capture: {walk:?}");
+}
+
+#[test]
+fn duck_self_play_keeps_board_invariants() {
+    // Every other ply is a duck placement, so a phase bug shows up as a broken FEN, hash or
+    // piece list long before the game ends.
+    let walk = walk(builtin("duckchess").as_ref(), 0xD0CC_1208, 3, 300);
+    assert!(walk.plies >= 300, "too few plies: {walk:?}");
+    assert!(walk.drops >= 1, "the duck was never placed: {walk:?}");
 }
 
 #[test]

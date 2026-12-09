@@ -44,9 +44,11 @@ use std::fs;
 use std::path::Path;
 
 use crate::board::{Geometry, Sq};
+use crate::eval::{EvalWeights, PlayWeights};
 use crate::piece::{parse_atoms, PieceSpec, Side};
 use crate::rules::{GameRules, StandardRules};
 use crate::variant::{mirrored, CastlingSpec, Variant};
+use crate::weights::WeightSet;
 
 /// Load a variant file and return its rules.
 pub fn load(path: &str) -> Result<Box<dyn GameRules>, String> {
@@ -78,6 +80,10 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
     let mut piece_names = BTreeSet::new();
     let mut castlings: Vec<CastlingBuilder> = Vec::new();
     let mut castling_names = BTreeSet::new();
+    let mut weights = EvalWeights::default();
+    let mut play = PlayWeights::default();
+    let mut eval_pieces: Vec<(String, i64, usize)> = Vec::new();
+    let mut play_pieces: Vec<(String, i64, usize)> = Vec::new();
 
     for (index, raw) in text.lines().enumerate() {
         let line_number = index + 1;
@@ -93,6 +99,10 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
                 SectionName::Variant => Section::Variant,
                 SectionName::Board => Section::Board,
                 SectionName::Rules => Section::Rules,
+                SectionName::Eval => Section::Eval,
+                SectionName::Play => Section::Play,
+                SectionName::EvalPieces => Section::EvalPieces,
+                SectionName::PlayPieces => Section::PlayPieces,
                 SectionName::Piece(name) => {
                     let key = name.to_ascii_lowercase();
                     if !piece_names.insert(key) {
@@ -122,6 +132,10 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
                 Section::Variant => "variant".to_string(),
                 Section::Board => "board".to_string(),
                 Section::Rules => "rules".to_string(),
+                Section::Eval => "eval".to_string(),
+                Section::Play => "play".to_string(),
+                Section::EvalPieces => "eval.pieces".to_string(),
+                Section::PlayPieces => "play.pieces".to_string(),
                 Section::Piece(index) => {
                     format!("pieces.{}", pieces[index].name.to_ascii_lowercase())
                 }
@@ -179,6 +193,25 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
                     return Err(format!("line {line_number}: unknown [rules] key {key:?}"));
                 }
             },
+            Section::Eval => {
+                let number = value.integer(key, line_number)?;
+                weights
+                    .set(key, number)
+                    .map_err(|message| format!("line {line_number}: {message}"))?;
+            }
+            Section::Play => {
+                let number = value.integer(key, line_number)?;
+                play.set(key, number)
+                    .map_err(|message| format!("line {line_number}: {message}"))?;
+            }
+            Section::EvalPieces => {
+                let number = piece_weight(value, key, line_number)?;
+                push_piece_row(&mut eval_pieces, key, number, line_number)?;
+            }
+            Section::PlayPieces => {
+                let number = piece_weight(value, key, line_number)?;
+                push_piece_row(&mut play_pieces, key, number, line_number)?;
+            }
             Section::Castling(castling_index) => {
                 let castling = &mut castlings[castling_index];
                 match key {
@@ -313,6 +346,10 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
     if drops {
         variant = variant.with_drops();
     }
+    variant.weights = weights;
+    variant.play = play;
+    resolve_piece_weights(&mut variant, eval_pieces, "eval.pieces", true)?;
+    resolve_piece_weights(&mut variant, play_pieces, "play.pieces", false)?;
 
     let mut seen_castling_direction = [[false; 2]; 2];
     for castling in castlings {
@@ -425,11 +462,154 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Box<dyn GameRules>, Stri
     }
 }
 
+/// Parse a weight file: the `[eval]`, `[play]`, `[eval.pieces]` and `[play.pieces]` sections
+/// of a variant file without the board.
+///
+/// The line grammar, the fixed key names, their ranges and the error wording are the variant
+/// file's, because those keys go through [`EvalWeights::set`] and [`PlayWeights::set`]. Piece
+/// keys are range-checked here and resolved against a variant when the set is applied. A piece
+/// key names its piece case-insensitively and must be writable as a bare key (no `#`, `=` or
+/// `"`). Keys are kept in file order, so merging two files applies them in the order the caller
+/// asked for.
+pub fn parse_weights(text: &str) -> Result<WeightSet, String> {
+    let mut set = WeightSet::default();
+    let mut section: Option<&'static str> = None;
+    let mut keys = BTreeSet::new();
+    let mut seen_sections = BTreeSet::new();
+    let mut eval = EvalWeights::default();
+    let mut play = PlayWeights::default();
+    for (index, raw) in text.lines().enumerate() {
+        let line_number = index + 1;
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return Err(format!("line {line_number}: unterminated section header"));
+            }
+            let name = match parse_section(&line[1..line.len() - 1], line_number)? {
+                SectionName::Eval => "eval",
+                SectionName::Play => "play",
+                SectionName::EvalPieces => "eval.pieces",
+                SectionName::PlayPieces => "play.pieces",
+                _ => {
+                    return Err(format!(
+                        "line {line_number}: a weight file holds only [eval], [play], \
+                         [eval.pieces] and [play.pieces] sections"
+                    ))
+                }
+            };
+            if !seen_sections.insert(name) {
+                return Err(format!("line {line_number}: duplicate section [{name}]"));
+            }
+            section = Some(name);
+            keys.clear();
+            continue;
+        }
+        let (key, raw_value) =
+            split_key_value(line).map_err(|message| format!("line {line_number}: {message}"))?;
+        let Some(name) = section else {
+            return Err(format!(
+                "line {line_number}: key {key:?} is outside a section"
+            ));
+        };
+        let piece_section = name == "eval.pieces" || name == "play.pieces";
+        let unique = if piece_section {
+            key.to_ascii_lowercase()
+        } else {
+            key.to_string()
+        };
+        if !keys.insert(unique) {
+            return Err(format!("line {line_number}: duplicate key {key:?}"));
+        }
+        let value =
+            parse_value(raw_value).map_err(|message| format!("line {line_number}: {message}"))?;
+        let number = value.integer(key, line_number)?;
+        match name {
+            "eval" => {
+                eval.set(key, number)
+                    .map_err(|message| format!("line {line_number}: {message}"))?;
+                set.eval.push((key.to_string(), number));
+            }
+            "play" => {
+                play.set(key, number)
+                    .map_err(|message| format!("line {line_number}: {message}"))?;
+                set.play.push((key.to_string(), number));
+            }
+            "eval.pieces" => {
+                check_piece_range(key, number, line_number)?;
+                set.eval_pieces.push((key.to_string(), number));
+            }
+            "play.pieces" => {
+                check_piece_range(key, number, line_number)?;
+                set.play_pieces.push((key.to_string(), number));
+            }
+            _ => unreachable!("parse_section accepts only the four weight sections"),
+        }
+    }
+    Ok(set)
+}
+
+/// A per-piece weight is an integer in the same `-500..=500` range as a play key.
+fn check_piece_range(key: &str, number: i64, line: usize) -> Result<(), String> {
+    if !(-500..=500).contains(&number) {
+        return Err(format!("line {line}: {key} must be between -500 and 500"));
+    }
+    Ok(())
+}
+
+fn piece_weight(value: Value, key: &str, line: usize) -> Result<i64, String> {
+    let number = value.integer(key, line)?;
+    check_piece_range(key, number, line)?;
+    Ok(number)
+}
+
+fn push_piece_row(
+    rows: &mut Vec<(String, i64, usize)>,
+    name: &str,
+    value: i64,
+    line: usize,
+) -> Result<(), String> {
+    if rows.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(name)) {
+        return Err(format!("line {line}: duplicate piece weight {name:?}"));
+    }
+    rows.push((name.to_string(), value, line));
+    Ok(())
+}
+
+/// Turn the named rows of one section into per-side kind tables and store them on the variant.
+fn resolve_piece_weights(
+    variant: &mut Variant,
+    rows: Vec<(String, i64, usize)>,
+    section: &str,
+    eval: bool,
+) -> Result<(), String> {
+    let table = variant
+        .resolve_piece_rows(rows.iter().map(|(name, value, _)| (name.as_str(), *value)))
+        .map_err(|missing| {
+            format!(
+                "line {}: unknown piece {:?} in [{section}] for variant {:?}",
+                rows[missing.row].2, missing.name, variant.name
+            )
+        })?;
+    if eval {
+        variant.eval_piece_delta = table;
+    } else {
+        variant.play_piece_bonus = table;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Section {
     Variant,
     Board,
     Rules,
+    Eval,
+    Play,
+    EvalPieces,
+    PlayPieces,
     Piece(usize),
     Castling(usize),
 }
@@ -438,6 +618,10 @@ enum SectionName<'a> {
     Variant,
     Board,
     Rules,
+    Eval,
+    Play,
+    EvalPieces,
+    PlayPieces,
     Piece(&'a str),
     Castling(&'a str),
 }
@@ -448,6 +632,10 @@ fn parse_section(text: &str, line: usize) -> Result<SectionName<'_>, String> {
         "variant" => Ok(SectionName::Variant),
         "board" => Ok(SectionName::Board),
         "rules" => Ok(SectionName::Rules),
+        "eval" => Ok(SectionName::Eval),
+        "play" => Ok(SectionName::Play),
+        "eval.pieces" => Ok(SectionName::EvalPieces),
+        "play.pieces" => Ok(SectionName::PlayPieces),
         _ => {
             if let Some(name) = text.strip_prefix("pieces.") {
                 if name.is_empty() || name.contains('.') {

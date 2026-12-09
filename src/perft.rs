@@ -2,11 +2,29 @@
 
 use crate::board::{Move, Position};
 use crate::movegen;
+use crate::piece::Side;
 use crate::rules::GameRules;
+
+/// Has a royal piece already disappeared in a variant where that ends the game? Atomic chess
+/// explodes kings, and a reference engine counts no nodes beyond the explosion, so neither do
+/// we. Variants that count positions without a king (the pawn-only reference positions of
+/// antichess) keep the plain walk.
+fn royal_has_fallen(pos: &Position, rules: &dyn GameRules) -> bool {
+    if !rules.perft_stops_without_royal() {
+        return false;
+    }
+    let v = rules.variant();
+    Side::ALL
+        .iter()
+        .any(|&side| v.pieces[side.idx()].iter().any(|p| p.royal) && !pos.has_royal(side))
+}
 
 pub fn perft(pos: &mut Position, rules: &dyn GameRules, depth: u32) -> u64 {
     if depth == 0 {
         return 1;
+    }
+    if royal_has_fallen(pos, rules) {
+        return 0;
     }
     let mut moves = Vec::new();
     movegen::generate_legal_into(pos, rules, &mut moves);
